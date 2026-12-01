@@ -108,6 +108,23 @@ rustup target add x86_64-unknown-none aarch64-unknown-none-softfloat riscv64imac
 cargo build --lib --target x86_64-unknown-none   # also aarch64-unknown-none-softfloat, riscv64imac-unknown-none-elf
 ```
 
+### Fuzzing
+
+The fuzz target `grant_plan_line` runs a whole line through `line::split`, `parse` and
+`plan_against_with_streams`, under a manifest and holdings its first two bytes pick. It checks that
+nothing panics, that every stage lies inside the line in order, and that every refusal has a
+sentence to print. It needs a nightly toolchain and cargo-fuzz (`cargo install --locked
+cargo-fuzz`). The repository tracks the starting inputs in `fuzz/seeds/grant_plan_line`. A run
+writes the new inputs it finds into the first directory on its command line, so give it a scratch
+directory first and the seeds second. Bound the run with libFuzzer's `-max_total_time`, in seconds:
+
+```sh
+mkdir -p "$TMPDIR/grant_plan"
+cargo +nightly fuzz run grant_plan_line "$TMPDIR/grant_plan" fuzz/seeds/grant_plan_line -- -max_total_time=60
+```
+
+A crash input lands in `fuzz/artifacts/`, which git ignores, and the run prints its path.
+
 ## BUGS
 
 - A shell holds at most two directory grants, and a pattern expands to at most eight names in one
