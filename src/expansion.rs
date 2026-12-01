@@ -73,11 +73,47 @@ impl Name {
     }
 }
 
-/// **A name was refused because the set is full or cannot hold it**: by count, by bytes, because
-/// the name cannot travel in a grant, or because the set already holds it. It carries no detail, as
-/// the caller turns it into the refusal that suits the line.
+/// **Why a set did not take a name**: the name cannot travel in a grant, the set already holds
+/// it, or the set is full by count or by bytes. The caller turns it into the refusal that suits the
+/// line. The variant names are provisional.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct NameSetFull;
+#[non_exhaustive]
+pub enum NameSetFull {
+    /// The name cannot travel in a grant ([`crate::is_valid_file_name`]).
+    NotAName,
+    /// The set holds the name already.
+    AlreadyHeld,
+    /// The set holds [`MAXIMUM_NAMES`] names already.
+    TooManyNames,
+    /// The name would take the set past [`MAXIMUM_NAME_SET_BYTES`].
+    TooManyBytes,
+}
+
+impl NameSetFull {
+    /// The line the shell prints for this cause.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            NameSetFull::NotAName => {
+                "a name it matched cannot travel in a grant: at most 252 bytes"
+            }
+            NameSetFull::AlreadyHeld => "that name is in the set already",
+            NameSetFull::TooManyNames => "that matches more names than one grant carries",
+            NameSetFull::TooManyBytes => {
+                "the names it matched are longer together than one grant carries"
+            }
+        }
+    }
+}
+
+/// Prints [`NameSetFull::message`].
+impl core::fmt::Display for NameSetFull {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl core::error::Error for NameSetFull {}
 
 /// **The namespace a grant designates**: one name for a plain token, the matched names for a
 /// pattern.
@@ -165,19 +201,29 @@ impl NameSet {
         self.n < MAXIMUM_NAMES && self.name_bytes() + len <= MAXIMUM_NAME_SET_BYTES
     }
 
-    /// Add a name. [`NameSetFull`] if the set is full, by count or by bytes, or the name cannot
-    /// travel in a grant or is already held; the caller must turn that into a refusal rather than
+    /// Add a name. A [`NameSetFull`] cause if the set is full, by count or by bytes, or the name
+    /// cannot travel in a grant or is already held; the caller must turn that into a refusal rather than
     /// carrying on with a smaller set.
     ///
     /// # Errors
     ///
-    /// [`NameSetFull`] when the set holds [`MAXIMUM_NAMES`] names already, the name would take it
-    /// past [`MAXIMUM_NAME_SET_BYTES`], the name is held already, or it is not a file name
-    /// ([`crate::is_valid_file_name`]). The set stays as it was.
+    /// [`NameSetFull::NotAName`] when the name is not a file name ([`crate::is_valid_file_name`]),
+    /// then [`NameSetFull::AlreadyHeld`] when it is held already, [`NameSetFull::TooManyNames`]
+    /// when the set holds [`MAXIMUM_NAMES`] names already, and [`NameSetFull::TooManyBytes`] when
+    /// the name would take it past [`MAXIMUM_NAME_SET_BYTES`]. The set stays as it was.
     pub fn try_push(&mut self, name: &[u8], is_directory: bool) -> Result<(), NameSetFull> {
-        if !crate::is_valid_file_name(name) || self.contains(name) || !self.has_room_for(name.len())
-        {
-            return Err(NameSetFull);
+        if !crate::is_valid_file_name(name) {
+            return Err(NameSetFull::NotAName);
+        }
+        if self.contains(name) {
+            return Err(NameSetFull::AlreadyHeld);
+        }
+        if !self.has_room_for(name.len()) {
+            return Err(if self.n == MAXIMUM_NAMES {
+                NameSetFull::TooManyNames
+            } else {
+                NameSetFull::TooManyBytes
+            });
         }
         self.insert(self.n, name, is_directory);
         Ok(())
@@ -1067,8 +1113,9 @@ mod tests {
         const ROOM: usize = MAXIMUM_NAME_SET_BYTES - 2 * MAXIMUM_NAME_BYTES;
         let fits = [b'c'; ROOM];
         let over = [b'c'; ROOM + 1];
-        assert!(
-            set.try_push(&over, false).is_err(),
+        assert_eq!(
+            set.try_push(&over, false),
+            Err(NameSetFull::TooManyBytes),
             "one byte past MAXIMUM_NAME_SET_BYTES"
         );
         assert!(
@@ -1184,6 +1231,22 @@ mod tests {
         assert!(d.is_here());
     }
 
+    /// **A full set names the bound it met**: the count before the bytes, so a ninth short name
+    /// is [`NameSetFull::TooManyNames`] whatever room its bytes would leave.
+    #[test]
+    fn a_full_set_says_which_bound_it_met() {
+        let mut set = NameSet::empty();
+        for k in 0..MAXIMUM_NAMES {
+            assert!(set.try_push(&[b'a' + k as u8], false).is_ok());
+        }
+        assert_eq!(set.try_push(b"z", false), Err(NameSetFull::TooManyNames));
+        // A held name is that cause before the set is counted, and a name no grant carries is
+        // that cause before either.
+        assert_eq!(set.try_push(b"a", false), Err(NameSetFull::AlreadyHeld));
+        assert_eq!(set.try_push(b"", false), Err(NameSetFull::NotAName));
+        assert_eq!(set.len(), MAXIMUM_NAMES);
+    }
+
     /// **A name that cannot travel in a grant is refused by the set itself**, even into an empty set
     /// with room to spare. [`NameSet::one`] reaches `push` without the expander's own check, so
     /// this is the only thing between a token too long for a grant and a set holding it.
@@ -1192,10 +1255,14 @@ mod tests {
         assert!(NameSet::one(&TOO_LONG, false).is_none());
         assert!(NameSet::one(b"a/b", false).is_none());
         let mut set = NameSet::empty();
-        assert!(set.try_push(&TOO_LONG, false).is_err());
+        assert_eq!(set.try_push(&TOO_LONG, false), Err(NameSetFull::NotAName));
         assert!(set.is_empty(), "a refused name was kept");
         assert!(set.try_push(b"a", false).is_ok());
-        assert!(set.try_push(b"a", true).is_err(), "a name is held once");
+        assert_eq!(
+            set.try_push(b"a", true),
+            Err(NameSetFull::AlreadyHeld),
+            "a name is held once"
+        );
         assert_eq!(set.len(), 1);
     }
 }

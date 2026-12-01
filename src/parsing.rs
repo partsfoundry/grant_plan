@@ -105,8 +105,8 @@ pub fn check_words(line: &[u8]) -> Result<(), Refusal> {
 /// # Errors
 ///
 /// [`Refusal::UnclosedQuote`] or [`Refusal::PartlyQuoted`] for a word whose quotes do not
-/// make sense, [`Refusal::PatternInArguments`] for an unquoted pattern, and any refusal `f`
-/// answers, which ends the walk there.
+/// make sense, with its offset into `line`, [`Refusal::PatternInArguments`] for an unquoted
+/// pattern, and any refusal `f` answers, which ends the walk there.
 pub fn for_each_word(
     line: &[u8],
     f: &mut dyn FnMut(&[u8]) -> Result<(), Refusal>,
@@ -120,7 +120,8 @@ pub fn for_each_word(
         // `token` is a slice of `rest`, so what follows it is everything after its last byte.
         let end = token.as_ptr() as usize - rest.as_ptr() as usize + token.len();
         rest = &rest[end..];
-        let w = word::read(token)?;
+        let at = token.as_ptr() as usize - line.as_ptr() as usize;
+        let w = word::read(token).map_err(|r| r.shifted(at))?;
         if !w.quoted && byte_glob::has_magic(w.text) {
             return Err(Refusal::PatternInArguments);
         }
@@ -198,6 +199,15 @@ fn touch_operands(rest: &[u8]) -> CommandLine<'_> {
     }
 }
 
+/// `trimmed`, a slice of `line`, read as a program's invocation, with a quoting refusal's offset
+/// moved from `trimmed` to `line`.
+fn run<'a>(line: &'a [u8], trimmed: &'a [u8]) -> CommandLine<'a> {
+    let mut invocation = parse_invocation(trimmed);
+    let at = trimmed.as_ptr() as usize - line.as_ptr() as usize;
+    invocation.misquoted = invocation.misquoted.map(|r| r.shifted(at));
+    CommandLine::Run(invocation)
+}
+
 /// Parse a whole command line into a [`CommandLine`]. Pure and allocation-free.
 ///
 /// The first token selects the command, and one that is not a builtin is a **program name**.
@@ -218,12 +228,12 @@ pub fn parse(line: &[u8]) -> CommandLine<'_> {
     // A quoted builtin name still names the builtin. A first word whose quotes do not make sense
     // falls through to `parse_invocation`, the one place a quoting refusal is raised.
     let Ok(first) = word::read(first) else {
-        return CommandLine::Run(parse_invocation(trimmed));
+        return run(line, trimmed);
     };
     // `rm` is deliberately not a builtin: a builtin runs with the shell's whole endowment, and a
     // destructive loop takes an attenuated grant instead. Whether a program exists is the
     // planner's question, not the parser's.
-    builtin(first.text, rest).unwrap_or_else(|| CommandLine::Run(parse_invocation(trimmed)))
+    builtin(first.text, rest).unwrap_or_else(|| run(line, trimmed))
 }
 
 /// **An operand that names no job**: what [`job_operand`] and [`kill_operands`] answer for a tail
@@ -231,6 +241,14 @@ pub fn parse(line: &[u8]) -> CommandLine<'_> {
 /// detail, as each builtin says in its own words which form it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NoJobNamed;
+
+impl core::fmt::Display for NoJobNamed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("that names no job: write %N or N, counted from one")
+    }
+}
+
+impl core::error::Error for NoJobNamed {}
 
 /// **Which job an operand names**: `%N` or a bare `N`, counted from one. `Ok(None)`
 /// is an empty operand (every job to `wait`, the newest to `fg`); [`NoJobNamed`] is any other
@@ -375,7 +393,8 @@ pub fn parse_invocation(line: &[u8]) -> ParsedInvocation<'_> {
             Ok(w) => (w.text, w.quoted),
             Err(r) => {
                 if misquoted.is_none() {
-                    misquoted = Some(r);
+                    let at = toks[i].as_ptr() as usize - line.as_ptr() as usize;
+                    misquoted = Some(r.shifted(at));
                 }
                 i += 1;
                 continue;

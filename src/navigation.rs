@@ -50,6 +50,7 @@ pub const MAXIMUM_RENDERED_PATH_BYTES: usize = MAXIMUM_PATH_BYTES;
 /// Why a token cannot be navigated. Each is a fact about the *name*, never about a permission,
 /// which is the distinction the whole model rests on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum PathRefusal {
     /// A component that is not a name: empty, longer than [`MAXIMUM_NAME_BYTES`], or carrying a byte a
     /// name cannot carry.
@@ -82,6 +83,15 @@ impl PathRefusal {
         }
     }
 }
+
+/// Prints [`PathRefusal::message`].
+impl core::fmt::Display for PathRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl core::error::Error for PathRefusal {}
 
 /// One step of a parsed path. `.` produces no step at all, and `..` produces [`Step::Up`], which the
 /// shell executes by popping a capability rather than by sending a name.
@@ -536,6 +546,7 @@ impl BindEntry {
 /// Why [`Bindings::add`] refused. Each variant is a fact about the *table or the name*, the same
 /// discipline [`PathRefusal`] states for a path: never a permission, always a shape or a slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum BindRefusal {
     /// The token is not a single nameable component: empty, too long, or carrying `/`.
     NotAName,
@@ -563,6 +574,15 @@ impl BindRefusal {
         }
     }
 }
+
+/// Prints [`BindRefusal::message`].
+impl core::fmt::Display for BindRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl core::error::Error for BindRefusal {}
 
 /// A shell's bound names, `bind`'s namespace: [`MAXIMUM_BINDS`] slots, no allocator, exactly
 /// [`DirectoryPath`]'s own shape. A [`BindEntry`] is a value, a [`DirectoryPath`] under a name, with no capability slot

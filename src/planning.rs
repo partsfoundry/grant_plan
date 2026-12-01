@@ -567,8 +567,8 @@ fn designate(
 ///
 /// Every navigation refusal is a fact about the token's shape. A leading `/` roots in the holder's
 /// own namespace (`navigation::Path::is_from_root`), so no path is refused for being absolute.
-pub(crate) fn nav_refusal(_r: navigation::PathRefusal) -> Refusal {
-    Refusal::FileNotNameable
+pub(crate) fn nav_refusal(cause: navigation::PathRefusal) -> Refusal {
+    Refusal::PathNotNameable(cause)
 }
 
 /// Which refusal to print for a token no declared slot can hold.

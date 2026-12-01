@@ -12,6 +12,7 @@ const ALL: &[Refusal] = &[
     Refusal::DirectoryRequired,
     Refusal::NoSuchOption,
     Refusal::FileNotNameable,
+    Refusal::PathNotNameable(crate::navigation::PathRefusal::NotAName),
     Refusal::MemoryGrantForbidden,
     Refusal::MemoryGrantRequired,
     Refusal::MemoryGrantOutOfRange {
@@ -26,13 +27,13 @@ const ALL: &[Refusal] = &[
     Refusal::PatternInPath,
     Refusal::Unexpanded,
     Refusal::AmbiguousFile,
-    Refusal::NoRedirectTarget,
-    Refusal::RedirectRepeated,
-    Refusal::RedirectMidPipeline,
-    Refusal::WordAfterRedirect,
-    Refusal::EmptyStage,
-    Refusal::TooManyStages,
-    Refusal::PatternInRedirect,
+    Refusal::NoRedirectTarget { offset: 0 },
+    Refusal::RedirectRepeated { offset: 0 },
+    Refusal::RedirectMidPipeline { offset: 0 },
+    Refusal::WordAfterRedirect { offset: 0 },
+    Refusal::EmptyStage { offset: 0 },
+    Refusal::TooManyStages { offset: 0 },
+    Refusal::PatternInRedirect { offset: 0 },
     Refusal::NotAByteStream,
     Refusal::NoDiagnosticStream,
     Refusal::InputForbidden,
@@ -40,8 +41,8 @@ const ALL: &[Refusal] = &[
     Refusal::NoReaderStage,
     Refusal::NotAPipelineStage,
     Refusal::Unexpected,
-    Refusal::UnclosedQuote,
-    Refusal::PartlyQuoted,
+    Refusal::UnclosedQuote { offset: 0 },
+    Refusal::PartlyQuoted { offset: 0 },
     Refusal::EmptySegment,
     Refusal::TooManySegments,
     Refusal::PatternInArguments,
@@ -137,7 +138,7 @@ fn a_quoted_limit_is_the_constant_behind_it() {
             "expansion::MAXIMUM_NAME_BYTES",
         ),
         (
-            Refusal::TooManyStages,
+            Refusal::TooManyStages { offset: 0 },
             "at most {}",
             crate::line::MAXIMUM_STAGES,
             "line::MAXIMUM_STAGES",
@@ -198,7 +199,7 @@ fn every_number_a_refusal_names_is_its_constants_value() {
         crate::MAXIMUM_FILE_NAME_BYTES,
     );
     says(
-        Refusal::TooManyStages.message(),
+        Refusal::TooManyStages { offset: 0 }.message(),
         crate::line::MAXIMUM_STAGES,
     );
     says(
@@ -224,5 +225,78 @@ fn every_number_a_refusal_names_is_its_constants_value() {
     says(
         crate::navigation::BindRefusal::TooMany.message(),
         crate::navigation::MAXIMUM_BINDS,
+    );
+}
+
+/// **Every error type prints its message and nothing else**, and only a refusal that wraps a path
+/// refusal has a cause beneath it, which `source` answers rather than the printed line repeating.
+#[test]
+fn each_error_prints_its_message_and_answers_its_cause() {
+    extern crate std;
+    use core::error::Error;
+    use std::string::ToString;
+
+    for r in ALL {
+        assert_eq!(r.to_string(), r.message(), "{r:?}");
+        assert_eq!(
+            r.source().is_some(),
+            matches!(r, Refusal::PathNotNameable(_)),
+            "{r:?}"
+        );
+    }
+    let path = crate::navigation::PathRefusal::AtYourRoot;
+    let wrapped = Refusal::PathNotNameable(path);
+    assert_eq!(wrapped.to_string(), wrapped.message());
+    assert!(!wrapped.message().contains(path.message()));
+    let cause = wrapped.source().expect("a path refusal beneath it");
+    assert_eq!(cause.to_string(), path.message());
+    assert!(cause.source().is_none());
+
+    for p in [
+        crate::navigation::PathRefusal::NotAName,
+        crate::navigation::PathRefusal::TooDeep,
+        crate::navigation::PathRefusal::PathTooLong,
+        crate::navigation::PathRefusal::AtYourRoot,
+    ] {
+        assert_eq!(p.to_string(), p.message());
+    }
+    for b in [
+        crate::navigation::BindRefusal::NotAName,
+        crate::navigation::BindRefusal::AlreadyBound,
+        crate::navigation::BindRefusal::TooMany,
+        crate::navigation::BindRefusal::ReservedLabel,
+    ] {
+        assert_eq!(b.to_string(), b.message());
+    }
+    for n in [
+        crate::expansion::NameSetFull::NotAName,
+        crate::expansion::NameSetFull::AlreadyHeld,
+        crate::expansion::NameSetFull::TooManyNames,
+        crate::expansion::NameSetFull::TooManyBytes,
+    ] {
+        assert_eq!(n.to_string(), n.message());
+        assert!(!n.message().is_empty() && !n.message().ends_with('.'));
+    }
+    assert_eq!(
+        crate::NoJobNamed.to_string(),
+        "that names no job: write %N or N, counted from one"
+    );
+}
+
+/// **A quoting refusal's offset is into the bytes the caller handed over**, not into the token it
+/// was found in, through every entry point that reads a word.
+#[test]
+fn a_quoting_refusal_points_into_the_callers_line() {
+    let crate::CommandLine::Run(r) = crate::parse(b"  wc a 'b") else {
+        panic!()
+    };
+    assert_eq!(r.misquoted, Some(Refusal::UnclosedQuote { offset: 7 }));
+    assert_eq!(
+        crate::for_each_word(b"echo x y\"z\"", &mut |_| Ok(())),
+        Err(Refusal::PartlyQuoted { offset: 8 })
+    );
+    assert_eq!(
+        crate::line::split(b"wc < a'b"),
+        Err(Refusal::PartlyQuoted { offset: 6 })
     );
 }

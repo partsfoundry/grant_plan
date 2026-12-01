@@ -23,6 +23,14 @@ sentence beside it.
 - Public types with `Eq` derive `Hash`; predicates carry `#[must_use]`.
 - The crate forbids `unsafe` code, uses its README as its crate page, names its documentation and
   the `no-std::no-alloc` category, and lists the files it packages.
+- `Refusal`, `PathRefusal`, `BindRefusal`, `NoJobNamed` and `NameSetFull` implement `Display`,
+  which prints the message, and `core::error::Error`. The three refusal enums are
+  `#[non_exhaustive]`.
+- A path the shell cannot walk is `Refusal::PathNotNameable`, which carries the `PathRefusal` and
+  answers it from `source`, where it was `FileNotNameable` with the cause dropped.
+- `NameSetFull` names its cause: `NotAName`, `AlreadyHeld`, `TooManyNames` or `TooManyBytes`.
+- A refusal with a place in the line carries an `offset` into the bytes the refusing function read:
+  the redirection, pipeline and quoting refusals.
 
 ## BUGS
 

@@ -118,15 +118,21 @@ fn a_quoted_builtin_name_still_names_the_builtin() {
 #[test]
 fn a_misquoted_line_is_refused_ahead_of_everything_else() {
     let r = parse_invocation(b"wc 'my notes.txt");
-    assert_eq!(r.misquoted, Some(Refusal::UnclosedQuote));
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::UnclosedQuote));
+    assert_eq!(r.misquoted, Some(Refusal::UnclosedQuote { offset: 3 }));
+    assert_eq!(
+        plan(&r, WITH_DIRECTORY),
+        Err(Refusal::UnclosedQuote { offset: 3 })
+    );
     // Even when the program does not exist, so the ordering is real rather than incidental.
     let r = parse_invocation(b"nosuchprog 'x");
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::UnclosedQuote));
+    assert_eq!(
+        plan(&r, WITH_DIRECTORY),
+        Err(Refusal::UnclosedQuote { offset: 11 })
+    );
     // And the joining case.
     assert_eq!(
         parse_invocation(b"wc a\"b\"").misquoted,
-        Some(Refusal::PartlyQuoted)
+        Some(Refusal::PartlyQuoted { offset: 4 })
     );
 }
 
@@ -497,7 +503,7 @@ fn argv_carries_every_word_as_typed() {
 fn argv_refuses_an_unquoted_pattern_and_passes_a_quoted_one() {
     assert_eq!(refused(b"rg foo *.rs"), Refusal::PatternInArguments);
     assert_words(b"rg foo '*.rs'", &[b"rg", b"foo", b"*.rs"]);
-    assert_eq!(refused(b"rg 'foo"), Refusal::UnclosedQuote);
+    assert_eq!(refused(b"rg 'foo"), Refusal::UnclosedQuote { offset: 3 });
 }
 
 /// **A line that does not fit is refused whole**, and the page it was being written onto is

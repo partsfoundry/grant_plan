@@ -132,7 +132,9 @@ impl<'a> Word<'a> {
 /// # Errors
 ///
 /// [`Refusal::UnclosedQuote`] for an opening quote with no partner, and
-/// [`Refusal::PartlyQuoted`] for quotes that wrap only part of the token.
+/// [`Refusal::PartlyQuoted`] for quotes that wrap only part of the token. The offset is into
+/// `token`: the opening quote for the first, and the first quote that does not wrap the token for
+/// the second.
 ///
 /// # Examples
 ///
@@ -154,10 +156,9 @@ pub fn read(token: &[u8]) -> Result<Word<'_>, Refusal> {
     };
     if first != SINGLE && first != DOUBLE {
         // One pass for both quotes: `contains` searches with memchr, too costly for the proofs.
-        return if token.iter().any(|&b| b == SINGLE || b == DOUBLE) {
-            Err(Refusal::PartlyQuoted)
-        } else {
-            Ok(Word::bare(token))
+        return match token.iter().position(|&b| b == SINGLE || b == DOUBLE) {
+            Some(offset) => Err(Refusal::PartlyQuoted { offset }),
+            None => Ok(Word::bare(token)),
         };
     }
     let inner = &token[1..];
@@ -168,8 +169,8 @@ pub fn read(token: &[u8]) -> Result<Word<'_>, Refusal> {
             quoted: true,
         }),
         // It closes early, so something outside the quotes would have to be joined on.
-        Some(_) => Err(Refusal::PartlyQuoted),
-        None => Err(Refusal::UnclosedQuote),
+        Some(at) => Err(Refusal::PartlyQuoted { offset: at + 1 }),
+        None => Err(Refusal::UnclosedQuote { offset: 0 }),
     }
 }
 
@@ -242,20 +243,23 @@ mod tests {
 
     #[test]
     fn a_quote_that_never_closes_is_refused() {
-        assert_eq!(read(b"'my notes.txt"), Err(Refusal::UnclosedQuote));
-        assert_eq!(read(b"\"abc"), Err(Refusal::UnclosedQuote));
-        assert_eq!(read(b"'"), Err(Refusal::UnclosedQuote));
+        assert_eq!(
+            read(b"'my notes.txt"),
+            Err(Refusal::UnclosedQuote { offset: 0 })
+        );
+        assert_eq!(read(b"\"abc"), Err(Refusal::UnclosedQuote { offset: 0 }));
+        assert_eq!(read(b"'"), Err(Refusal::UnclosedQuote { offset: 0 }));
     }
 
     /// The corner this design costs, refused loudly rather than misread. Joining `a` and `b c` into
     /// one word means building a byte string, and every token here is a slice of the line.
     #[test]
     fn pieces_are_never_joined() {
-        assert_eq!(read(b"a\"b\""), Err(Refusal::PartlyQuoted));
-        assert_eq!(read(b"\"a\"b"), Err(Refusal::PartlyQuoted));
-        assert_eq!(read(b"'it''s'"), Err(Refusal::PartlyQuoted));
+        assert_eq!(read(b"a\"b\""), Err(Refusal::PartlyQuoted { offset: 1 }));
+        assert_eq!(read(b"\"a\"b"), Err(Refusal::PartlyQuoted { offset: 2 }));
+        assert_eq!(read(b"'it''s'"), Err(Refusal::PartlyQuoted { offset: 3 }));
         // A bare word carrying a stray quote is the same mistake seen from the other side.
-        assert_eq!(read(b"don't"), Err(Refusal::PartlyQuoted));
+        assert_eq!(read(b"don't"), Err(Refusal::PartlyQuoted { offset: 3 }));
     }
 
     #[test]
