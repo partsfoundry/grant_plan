@@ -2,19 +2,19 @@
 //! [`crate::parse`]: the line becomes a [`Line`] of stages plus the file names at either end, and
 //! each stage is then parsed as a whole line is. `>` and `|` put a different capability in a
 //! program's output slot, and `<` in its input slot, so this module yields only [`Sink`] and
-//! [`Source`] values. It refuses a word after a redirection ([`Refusal::WordAfterRedirect`]), a
-//! redirection on the wrong end of a pipeline ([`Refusal::RedirectMidPipeline`]) and a pattern as a
-//! target ([`Refusal::PatternInRedirect`]). `2>` names where a declared second stream goes; planning refuses it for a program declaring none
-//! ([`Refusal::NoDiagnosticStream`]).
+//! [`Source`] values. It refuses a word after a redirection ([`Error::WordAfterRedirect`]), a
+//! redirection on the wrong end of a pipeline ([`Error::RedirectMidPipeline`]) and a pattern as a
+//! target ([`Error::PatternInRedirect`]). `2>` names where a declared second stream goes; planning refuses it for a program declaring none
+//! ([`Error::NoDiagnosticStream`]).
 
 //! # BUGS
 //!
 //! - A line has one diagnostic stream, so `2>` on a pipeline where only some stages declare one is
 //!   refused.
-//! - `<<` is refused as [`Refusal::NoRedirectTarget`], about a missing name, not a missing feature.
+//! - `<<` is refused as [`Error::NoRedirectTarget`], about a missing name, not a missing feature.
 //! - A quoted operator stays a byte, so `> "*.txt"` writes a file named `*.txt`.
 
-use crate::{Refusal, word};
+use crate::{Error, word};
 
 /// The most stages one pipeline may carry. Four is past what anybody types interactively and it is
 /// a real ceiling rather than a buffer size: each stage costs a process and an endpoint, and a line
@@ -81,7 +81,7 @@ pub enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum Diagnostics {
     /// This program's manifest declares no second output. Nothing is minted and nothing is
-    /// delegated, and a `2>` aimed here is [`crate::Refusal::NoDiagnosticStream`].
+    /// delegated, and a `2>` aimed here is [`crate::Error::NoDiagnosticStream`].
     #[default]
     None,
     /// The declared default: the shell holds the other end and prints what arrives. This is what
@@ -257,12 +257,12 @@ fn is_diagnostic_operator(line: &[u8], i: usize, word_start: usize) -> bool {
 ///
 /// # Errors
 ///
-/// - [`Refusal::UnclosedQuote`] for a quote the line never closes.
-/// - [`Refusal::TooManyStages`] for more stages than [`MAXIMUM_STAGES`].
-/// - [`Refusal::EmptyStage`] for a pipe with no command on one side.
-/// - [`Refusal::NoRedirectTarget`], [`Refusal::RedirectRepeated`],
-///   [`Refusal::RedirectMidPipeline`], [`Refusal::WordAfterRedirect`] and
-///   [`Refusal::PatternInRedirect`] for a redirection the line cannot carry.
+/// - [`Error::UnclosedQuote`] for a quote the line never closes.
+/// - [`Error::TooManyStages`] for more stages than [`MAXIMUM_STAGES`].
+/// - [`Error::EmptyStage`] for a pipe with no command on one side.
+/// - [`Error::NoRedirectTarget`], [`Error::RedirectRepeated`],
+///   [`Error::RedirectMidPipeline`], [`Error::WordAfterRedirect`] and
+///   [`Error::PatternInRedirect`] for a redirection the line cannot carry.
 ///
 /// Each carries an offset into `line`: the quote left open, the `|` that opens a stage too many,
 /// where the empty stage stands, the redirection's operator for a missing or repeated name, the
@@ -287,7 +287,7 @@ fn is_diagnostic_operator(line: &[u8], i: usize, word_start: usize) -> bool {
 /// // Whitespace around an operator is optional, as it is in every shell.
 /// assert_eq!(split(b"date>report.txt").unwrap().output(), Some(&b"report.txt"[..]));
 /// ```
-pub fn split(line: &[u8]) -> Result<Line<'_>, Refusal> {
+pub fn split(line: &[u8]) -> Result<Line<'_>, Error> {
     let mut stages = [&b""[..]; MAXIMUM_STAGES];
     let mut r = Redirects::new();
     let mut n = 0usize;
@@ -296,7 +296,7 @@ pub fn split(line: &[u8]) -> Result<Line<'_>, Refusal> {
     loop {
         if n == MAXIMUM_STAGES {
             // `i` is one past the `|` that opened the stage the line has no room for.
-            return Err(Refusal::TooManyStages { offset: i - 1 });
+            return Err(Error::TooManyStages { offset: i - 1 });
         }
         let start = i;
         i = scan_command_words(line, start)?;
@@ -362,7 +362,7 @@ impl Redirects<'_> {
 
 /// One stage's command words, from `start`: answers the index of the first bare operator, or the
 /// line's end.
-fn scan_command_words(line: &[u8], start: usize) -> Result<usize, Refusal> {
+fn scan_command_words(line: &[u8], start: usize) -> Result<usize, Error> {
     // The command words: everything up to the first **bare** operator or the end of the line.
     // Quoting is the whole of what changes here: `echo "a > b"` has no redirection on
     // it, because the `>` arrives while the cursor is inside a quote.
@@ -380,7 +380,7 @@ fn scan_command_words(line: &[u8], start: usize) -> Result<usize, Refusal> {
         i += 1;
     }
     if c.is_open() {
-        return Err(Refusal::UnclosedQuote { offset: opened });
+        return Err(Error::UnclosedQuote { offset: opened });
     }
     Ok(i)
 }
@@ -392,7 +392,7 @@ fn read_redirections<'a>(
     mut i: usize,
     n: usize,
     r: &mut Redirects<'a>,
-) -> Result<usize, Refusal> {
+) -> Result<usize, Error> {
     while i < line.len()
         && (line[i] == b'<' || line[i] == b'>' || is_diagnostic_operator(line, i, i))
     {
@@ -430,9 +430,9 @@ fn read_redirections<'a>(
         let t = i;
         i = word::token_end(line, i, |b| b.is_ascii_whitespace() || is_operator(b));
         if i == t {
-            return Err(Refusal::NoRedirectTarget { offset: operator });
+            return Err(Error::NoRedirectTarget { offset: operator });
         }
-        let name = word::read(&line[t..i]).map_err(|r| r.shifted(t))?;
+        let name = word::Word::read(&line[t..i]).map_err(|r| r.shifted(t))?;
         let (slot, quoted) = match side {
             GrantSide::In => (&mut r.ins, &mut r.in_q),
             GrantSide::Out => {
@@ -445,7 +445,7 @@ fn read_redirections<'a>(
             }
         };
         if slot[n].is_some() {
-            return Err(Refusal::RedirectRepeated { offset: operator });
+            return Err(Error::RedirectRepeated { offset: operator });
         }
         slot[n] = Some(name.text);
         quoted[n] = name.quoted;
@@ -456,7 +456,7 @@ fn read_redirections<'a>(
             j += 1;
         }
         if j < line.len() && !is_operator(line[j]) && !is_diagnostic_operator(line, j, j) {
-            return Err(Refusal::WordAfterRedirect { offset: j });
+            return Err(Error::WordAfterRedirect { offset: j });
         }
         i = j;
     }
@@ -469,19 +469,19 @@ fn check_placement(
     stages: &[&[u8]; MAXIMUM_STAGES],
     n: usize,
     r: &Redirects<'_>,
-) -> Result<(), Refusal> {
+) -> Result<(), Error> {
     // A pipeline stage with no command in it. A single empty stage is the empty line, which is a
     // prompt press and not a mistake.
     if n > 1
         && let Some(empty) = stages[..n].iter().find(|s| s.is_empty())
     {
-        return Err(Refusal::EmptyStage {
+        return Err(Error::EmptyStage {
             offset: offset_in(line, empty),
         });
     }
     // Input belongs to the head and output to the tail. Anywhere else the line is answering the
     // same question twice.
-    let misplaced = |name: &[u8]| Refusal::RedirectMidPipeline {
+    let misplaced = |name: &[u8]| Error::RedirectMidPipeline {
         offset: offset_in(line, name),
     };
     for k in 0..n {
@@ -513,7 +513,7 @@ fn offset_in(line: &[u8], part: &[u8]) -> usize {
 }
 
 /// No unquoted redirection name on the line is a pattern.
-fn check_redirect_patterns(line: &[u8], n: usize, r: &Redirects<'_>) -> Result<(), Refusal> {
+fn check_redirect_patterns(line: &[u8], n: usize, r: &Redirects<'_>) -> Result<(), Error> {
     // A redirection designates one destination, so a pattern in one designates the wrong number of
     // things. Refused here, where the token is read, rather than expanded and then counted.
     //
@@ -529,12 +529,12 @@ fn check_redirect_patterns(line: &[u8], n: usize, r: &Redirects<'_>) -> Result<(
 }
 
 /// Refuses one redirection's name, `t`, if it is a pattern and arrived unquoted.
-fn check_redirect_pattern(line: &[u8], t: Option<&[u8]>, quoted: bool) -> Result<(), Refusal> {
+fn check_redirect_pattern(line: &[u8], t: Option<&[u8]>, quoted: bool) -> Result<(), Error> {
     if let Some(t) = t
         && !quoted
         && byte_glob::has_magic(t)
     {
-        return Err(Refusal::PatternInRedirect {
+        return Err(Error::PatternInRedirect {
             offset: offset_in(line, t),
         });
     }
@@ -644,31 +644,31 @@ mod tests {
     fn append_inherits_every_rule_truncate_has() {
         assert_eq!(
             split(b"date >> f | wc"),
-            Err(Refusal::RedirectMidPipeline { offset: 8 })
+            Err(Error::RedirectMidPipeline { offset: 8 })
         );
         assert_eq!(
             split(b"date >> a >> b"),
-            Err(Refusal::RedirectRepeated { offset: 10 })
+            Err(Error::RedirectRepeated { offset: 10 })
         );
         assert_eq!(
             split(b"date > a >> b"),
-            Err(Refusal::RedirectRepeated { offset: 9 })
+            Err(Error::RedirectRepeated { offset: 9 })
         );
         assert_eq!(
             split(b"date >> *.txt"),
-            Err(Refusal::PatternInRedirect { offset: 8 })
+            Err(Error::PatternInRedirect { offset: 8 })
         );
         assert_eq!(
             split(b"date >> f extra"),
-            Err(Refusal::WordAfterRedirect { offset: 10 })
+            Err(Error::WordAfterRedirect { offset: 10 })
         );
         assert_eq!(
             split(b"date >>"),
-            Err(Refusal::NoRedirectTarget { offset: 5 })
+            Err(Error::NoRedirectTarget { offset: 5 })
         );
         assert_eq!(
             split(b"date >>>f"),
-            Err(Refusal::NoRedirectTarget { offset: 5 })
+            Err(Error::NoRedirectTarget { offset: 5 })
         );
         // The legal shape at the tail of a pipeline, with an input on the head.
         let l = split(b"wc < a | wc >> b").unwrap();
@@ -738,35 +738,35 @@ mod tests {
 
         assert_eq!(
             split(b"date 2> a 2> b"),
-            Err(Refusal::RedirectRepeated { offset: 10 })
+            Err(Error::RedirectRepeated { offset: 10 })
         );
         assert_eq!(
             split(b"date 2> a 2>> b"),
-            Err(Refusal::RedirectRepeated { offset: 10 })
+            Err(Error::RedirectRepeated { offset: 10 })
         );
         assert_eq!(
             split(b"date 2> f | wc"),
-            Err(Refusal::RedirectMidPipeline { offset: 8 })
+            Err(Error::RedirectMidPipeline { offset: 8 })
         );
         assert_eq!(
             split(b"date 2> *.txt"),
-            Err(Refusal::PatternInRedirect { offset: 8 })
+            Err(Error::PatternInRedirect { offset: 8 })
         );
         assert_eq!(
             split(b"date 2> f extra"),
-            Err(Refusal::WordAfterRedirect { offset: 10 })
+            Err(Error::WordAfterRedirect { offset: 10 })
         );
         assert_eq!(
             split(b"date 2>"),
-            Err(Refusal::NoRedirectTarget { offset: 5 })
+            Err(Error::NoRedirectTarget { offset: 5 })
         );
         assert_eq!(
             split(b"date 2>>"),
-            Err(Refusal::NoRedirectTarget { offset: 5 })
+            Err(Error::NoRedirectTarget { offset: 5 })
         );
         assert_eq!(
             split(b"date 2>>>f"),
-            Err(Refusal::NoRedirectTarget { offset: 5 })
+            Err(Error::NoRedirectTarget { offset: 5 })
         );
         // The legal shape at the tail of a pipeline.
         let l = split(b"echo a | wc > out.txt 2>> err.txt").unwrap();
@@ -788,7 +788,7 @@ mod tests {
     fn there_is_no_here_document() {
         assert_eq!(
             split(b"wc << EOF"),
-            Err(Refusal::NoRedirectTarget { offset: 3 })
+            Err(Error::NoRedirectTarget { offset: 3 })
         );
     }
 
@@ -803,7 +803,7 @@ mod tests {
         ] {
             assert_eq!(
                 split(line),
-                Err(Refusal::NoRedirectTarget { offset }),
+                Err(Error::NoRedirectTarget { offset }),
                 "{}",
                 core::str::from_utf8(line).unwrap(),
             );
@@ -816,11 +816,11 @@ mod tests {
     fn a_stage_has_one_input_and_one_output() {
         assert_eq!(
             split(b"date > a > b"),
-            Err(Refusal::RedirectRepeated { offset: 9 })
+            Err(Error::RedirectRepeated { offset: 9 })
         );
         assert_eq!(
             split(b"wc < a < b"),
-            Err(Refusal::RedirectRepeated { offset: 7 })
+            Err(Error::RedirectRepeated { offset: 7 })
         );
         // But one of each is fine, in either order.
         assert!(split(b"wc < a > b").is_ok());
@@ -833,15 +833,15 @@ mod tests {
     fn only_the_ends_of_a_pipeline_may_be_redirected() {
         assert_eq!(
             split(b"date > f | wc"),
-            Err(Refusal::RedirectMidPipeline { offset: 7 })
+            Err(Error::RedirectMidPipeline { offset: 7 })
         );
         assert_eq!(
             split(b"date | wc < f"),
-            Err(Refusal::RedirectMidPipeline { offset: 12 })
+            Err(Error::RedirectMidPipeline { offset: 12 })
         );
         assert_eq!(
             split(b"echo a | wc > f | wc"),
-            Err(Refusal::RedirectMidPipeline { offset: 14 }),
+            Err(Error::RedirectMidPipeline { offset: 14 }),
         );
         // And the legal shape: input on the head, output on the tail.
         let l = split(b"wc < a | wc > b").unwrap();
@@ -852,11 +852,11 @@ mod tests {
     fn a_word_may_not_follow_a_redirection() {
         assert_eq!(
             split(b"< f wc"),
-            Err(Refusal::WordAfterRedirect { offset: 4 })
+            Err(Error::WordAfterRedirect { offset: 4 })
         );
         assert_eq!(
             split(b"date > f extra"),
-            Err(Refusal::WordAfterRedirect { offset: 9 })
+            Err(Error::WordAfterRedirect { offset: 9 })
         );
         // A following *operator* is not a word, so this stays legal.
         assert!(split(b"wc < f | wc").is_ok());
@@ -872,7 +872,7 @@ mod tests {
         for (line, offset) in [(&b"| wc"[..], 0), (b"date |", 6), (b"|", 0)] {
             assert_eq!(
                 split(line),
-                Err(Refusal::EmptyStage { offset }),
+                Err(Error::EmptyStage { offset }),
                 "{}",
                 core::str::from_utf8(line).unwrap(),
             );
@@ -886,7 +886,7 @@ mod tests {
         assert!(split(b"echo a | wc | wc | wc").is_ok());
         assert_eq!(
             split(b"echo a | wc | wc | wc | wc"),
-            Err(Refusal::TooManyStages { offset: 22 })
+            Err(Error::TooManyStages { offset: 22 })
         );
     }
 
@@ -898,11 +898,11 @@ mod tests {
     fn a_pattern_may_not_name_a_redirection() {
         assert_eq!(
             split(b"date > *.txt"),
-            Err(Refusal::PatternInRedirect { offset: 7 })
+            Err(Error::PatternInRedirect { offset: 7 })
         );
         assert_eq!(
             split(b"wc < log?.txt"),
-            Err(Refusal::PatternInRedirect { offset: 5 })
+            Err(Error::PatternInRedirect { offset: 5 })
         );
         // A name with no magic in it is untouched.
         assert!(split(b"date > report.txt").is_ok());
@@ -959,7 +959,7 @@ mod tests {
         // ends, so `extra` is a word after it rather than part of it.
         assert_eq!(
             split(b"date > 'my out.txt' extra"),
-            Err(Refusal::WordAfterRedirect { offset: 20 }),
+            Err(Error::WordAfterRedirect { offset: 20 }),
         );
     }
 
@@ -976,7 +976,7 @@ mod tests {
         // Bare, it is still refused, so the exemption is quoting and not a hole in the check.
         assert_eq!(
             split(b"date > *.txt"),
-            Err(Refusal::PatternInRedirect { offset: 7 })
+            Err(Error::PatternInRedirect { offset: 7 })
         );
     }
 
@@ -992,7 +992,7 @@ mod tests {
         ] {
             assert_eq!(
                 split(line),
-                Err(Refusal::UnclosedQuote { offset }),
+                Err(Error::UnclosedQuote { offset }),
                 "{}",
                 core::str::from_utf8(line).unwrap(),
             );

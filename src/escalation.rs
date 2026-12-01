@@ -16,9 +16,9 @@ pub enum InterruptAction {
     Forcible,
 }
 
-/// Poll ticks the shell waits for a cooperative exit after the first `^C` before it escalates on a
+/// Polls the shell waits for a cooperative exit after the first `^C` before it escalates on a
 /// timeout. This is the shell-side timeout: a job that ignores the
-/// cooperative signal is still torn down without needing a second keystroke. In ticks (the shell's
+/// cooperative signal is still torn down without needing a second keystroke. In polls (the shell's
 /// own watch loop iterations), not wall time, so it is deterministic and testable without a clock.
 pub const COOPERATIVE_GRACE_POLLS: u32 = 200;
 
@@ -28,7 +28,7 @@ pub const COOPERATIVE_GRACE_POLLS: u32 = 200;
 /// are pinned without an emulator.
 ///
 /// The shell feeds it two events: [`on_interrupt`](Escalation::on_interrupt) when it observes a
-/// fresh `^C`, and [`on_tick`](Escalation::on_tick) each watch-loop iteration. The first `^C` asks
+/// fresh `^C`, and [`on_poll`](Escalation::on_poll) each watch-loop iteration. The first `^C` asks
 /// the job to stop ([`InterruptAction::Cooperative`]); a second `^C`, or the grace window elapsing with no
 /// clean exit, tears it down ([`InterruptAction::Forcible`]). After a forcible decision the machine is spent
 /// and returns [`InterruptAction::None`].
@@ -39,13 +39,13 @@ pub const COOPERATIVE_GRACE_POLLS: u32 = 200;
 /// use grant_plan::{COOPERATIVE_GRACE_POLLS, Escalation, InterruptAction};
 ///
 /// let mut escalation = Escalation::new();
-/// assert_eq!(escalation.on_tick(), InterruptAction::None, "no ^C yet");
+/// assert_eq!(escalation.on_poll(), InterruptAction::None, "no ^C yet");
 /// assert_eq!(escalation.on_interrupt(), InterruptAction::Cooperative);
 /// // The job ignores the request: the grace window runs out and the shell tears it down.
 /// for _ in 1..COOPERATIVE_GRACE_POLLS {
-///     assert_eq!(escalation.on_tick(), InterruptAction::None);
+///     assert_eq!(escalation.on_poll(), InterruptAction::None);
 /// }
-/// assert_eq!(escalation.on_tick(), InterruptAction::Forcible);
+/// assert_eq!(escalation.on_poll(), InterruptAction::Forcible);
 /// assert!(escalation.is_spent());
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -84,10 +84,11 @@ impl Escalation {
         }
     }
 
-    /// A watch-loop tick with no new `^C`. Once the cooperative signal is out, the grace window
+    /// A poll of the watch loop with no new `^C`. Once the cooperative signal is out, the grace window
     /// counts down; when it reaches zero the job is torn down even without a second `^C`, so a job
-    /// that ignores the cooperative signal does not hang the prompt forever.
-    pub fn on_tick(&mut self) -> InterruptAction {
+    /// that ignores the cooperative signal does not hang the prompt forever. The name is
+    /// provisional.
+    pub fn on_poll(&mut self) -> InterruptAction {
         if self.done || !self.coop_sent {
             return InterruptAction::None;
         }

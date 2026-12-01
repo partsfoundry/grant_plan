@@ -15,4 +15,4 @@ diff --git a/src/expansion.rs b/src/expansion.rs
 +        self.n <= MAXIMUM_NAMES && self.name_bytes() + len <= MAXIMUM_NAME_SET_BYTES
      }
  
-     /// Add a name. A [`NameSetFull`] cause if the set is full, by count or by bytes, or the name
+     /// Add a name. A [`NameSetError`] cause if the set is full, by count or by bytes, or the name

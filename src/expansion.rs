@@ -7,7 +7,7 @@
 //! buffer, not out of the line. Only a token's last component expands; `**` and qualifiers are
 //! out.
 
-use crate::Refusal;
+use crate::Error;
 use crate::navigation::{self, Step};
 
 /// The longest name a grant can carry, which is [`crate::MAXIMUM_FILE_NAME_BYTES`], as is
@@ -19,14 +19,14 @@ pub const MAXIMUM_NAME_BYTES: usize = crate::MAXIMUM_FILE_NAME_BYTES;
 /// stack, and sixteen run a small stack out. It matches
 /// `file_system_contract::nameset::MAXIMUM_NAMES`, and a caller that links both pins the two together
 /// in its own tests. Exceeding it is
-/// [`Refusal::TooManyNames`] at the prompt, never a truncation.
+/// [`Error::TooManyNames`] at the prompt, never a truncation.
 pub const MAXIMUM_NAMES: usize = 8;
 
 /// **The most bytes of name one expansion may grant, all its names together**, for
 /// [`MAXIMUM_NAMES`]'s reason: a [`NameSet`] is copied through the shell's deepest frames, so it
 /// holds its names packed in this many bytes rather than [`MAXIMUM_NAMES`] slots of
 /// [`MAXIMUM_NAME_BYTES`] each. It matches `file_system_contract::nameset::MAXIMUM_NAME_SET_BYTES`, pinned the same way,
-/// and exceeding it is the same [`Refusal::TooManyNames`].
+/// and exceeding it is the same [`Error::TooManyNames`].
 pub const MAXIMUM_NAME_SET_BYTES: usize = 512;
 
 // `NameSet::ends` holds offsets into the packed bytes as `u16`, and `Name` holds its length as a `u8`.
@@ -78,7 +78,7 @@ impl Name {
 /// line. The variant names are provisional.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum NameSetFull {
+pub enum NameSetError {
     /// The name cannot travel in a grant ([`crate::is_valid_file_name`]).
     NotAName,
     /// The set holds the name already.
@@ -89,31 +89,31 @@ pub enum NameSetFull {
     TooManyBytes,
 }
 
-impl NameSetFull {
+impl NameSetError {
     /// The line the shell prints for this cause.
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
-            NameSetFull::NotAName => {
+            NameSetError::NotAName => {
                 "a name it matched cannot travel in a grant: at most 252 bytes"
             }
-            NameSetFull::AlreadyHeld => "that name is in the set already",
-            NameSetFull::TooManyNames => "that matches more names than one grant carries",
-            NameSetFull::TooManyBytes => {
+            NameSetError::AlreadyHeld => "that name is in the set already",
+            NameSetError::TooManyNames => "that matches more names than one grant carries",
+            NameSetError::TooManyBytes => {
                 "the names it matched are longer together than one grant carries"
             }
         }
     }
 }
 
-/// Prints [`NameSetFull::message`].
-impl core::fmt::Display for NameSetFull {
+/// Prints [`NameSetError::message`].
+impl core::fmt::Display for NameSetError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.message())
     }
 }
 
-impl core::error::Error for NameSetFull {}
+impl core::error::Error for NameSetError {}
 
 /// **The namespace a grant designates**: one name for a plain token, the matched names for a
 /// pattern.
@@ -201,28 +201,28 @@ impl NameSet {
         self.n < MAXIMUM_NAMES && self.name_bytes() + len <= MAXIMUM_NAME_SET_BYTES
     }
 
-    /// Add a name. A [`NameSetFull`] cause if the set is full, by count or by bytes, or the name
+    /// Add a name. A [`NameSetError`] cause if the set is full, by count or by bytes, or the name
     /// cannot travel in a grant or is already held; the caller must turn that into a refusal rather than
     /// carrying on with a smaller set.
     ///
     /// # Errors
     ///
-    /// [`NameSetFull::NotAName`] when the name is not a file name ([`crate::is_valid_file_name`]),
-    /// then [`NameSetFull::AlreadyHeld`] when it is held already, [`NameSetFull::TooManyNames`]
-    /// when the set holds [`MAXIMUM_NAMES`] names already, and [`NameSetFull::TooManyBytes`] when
+    /// [`NameSetError::NotAName`] when the name is not a file name ([`crate::is_valid_file_name`]),
+    /// then [`NameSetError::AlreadyHeld`] when it is held already, [`NameSetError::TooManyNames`]
+    /// when the set holds [`MAXIMUM_NAMES`] names already, and [`NameSetError::TooManyBytes`] when
     /// the name would take it past [`MAXIMUM_NAME_SET_BYTES`]. The set stays as it was.
-    pub fn try_push(&mut self, name: &[u8], is_directory: bool) -> Result<(), NameSetFull> {
+    pub fn try_push(&mut self, name: &[u8], is_directory: bool) -> Result<(), NameSetError> {
         if !crate::is_valid_file_name(name) {
-            return Err(NameSetFull::NotAName);
+            return Err(NameSetError::NotAName);
         }
         if self.contains(name) {
-            return Err(NameSetFull::AlreadyHeld);
+            return Err(NameSetError::AlreadyHeld);
         }
         if !self.has_room_for(name.len()) {
             return Err(if self.n == MAXIMUM_NAMES {
-                NameSetFull::TooManyNames
+                NameSetError::TooManyNames
             } else {
-                NameSetFull::TooManyBytes
+                NameSetError::TooManyBytes
             });
         }
         self.insert(self.n, name, is_directory);
@@ -347,7 +347,7 @@ impl NameSet {
 /// }
 /// let names = expander.finish()?;
 /// assert!(names.iter().map(|(name, _)| name).eq([&b"a.txt"[..], b"b.txt"]));
-/// # Ok::<(), grant_plan::Refusal>(())
+/// # Ok::<(), grant_plan::Error>(())
 /// ```
 #[derive(Debug)]
 pub struct Expander<'a> {
@@ -375,7 +375,7 @@ pub struct Expander<'a> {
 /// let batch = first.finish()?;
 /// assert!(batch.names.iter().map(|(name, _)| name).eq([&b"a"[..], b"b", b"c"]));
 /// assert_eq!(batch.next_resume(), None);
-/// # Ok::<(), grant_plan::Refusal>(())
+/// # Ok::<(), grant_plan::Error>(())
 /// ```
 ///
 /// A batch finishes as a [`Batch`], never as a whole set:
@@ -404,7 +404,7 @@ struct Collector<'a> {
     /// A matched name the set could not take. Kept as a refusal rather than dropped, because the
     /// two ways it happens are the two ways a grant could silently become a prefix of what the
     /// command matched.
-    refused: Option<Refusal>,
+    refused: Option<Error>,
 }
 
 impl<'a> Collector<'a> {
@@ -424,7 +424,7 @@ impl<'a> Collector<'a> {
             return false;
         }
         if !crate::is_valid_file_name(name) {
-            self.refused.get_or_insert(Refusal::MatchNotNameable);
+            self.refused.get_or_insert(Error::MatchNotNameable);
             return false;
         }
         true
@@ -485,11 +485,11 @@ impl<'a> Expander<'a> {
     /// expander sees carries either: the file servers behind it store neither entry and refuse
     /// both names. A server whose listing did carry them would not widen a grant to a parent,
     /// because neither is a valid file name, and the line refuses with
-    /// [`Refusal::MatchNotNameable`]. That refusal is how such a server shows up here.
+    /// [`Error::MatchNotNameable`]. That refusal is how such a server shows up here.
     pub fn offer(&mut self, name: &[u8], is_directory: bool) {
         let c = &mut self.collector;
         if c.admits(name) && c.set.try_push(name, is_directory).is_err() {
-            c.refused.get_or_insert(Refusal::TooManyNames);
+            c.refused.get_or_insert(Error::TooManyNames);
         }
     }
 
@@ -502,15 +502,15 @@ impl<'a> Expander<'a> {
     ///
     /// # Errors
     ///
-    /// [`Refusal::NoMatch`] when nothing matched, and the refusal of a match the set could not take:
-    /// [`Refusal::TooManyNames`] or [`Refusal::MatchNotNameable`].
-    pub fn finish(self) -> Result<NameSet, Refusal> {
+    /// [`Error::NoMatch`] when nothing matched, and the refusal of a match the set could not take:
+    /// [`Error::TooManyNames`] or [`Error::MatchNotNameable`].
+    pub fn finish(self) -> Result<NameSet, Error> {
         let c = self.collector;
         if let Some(r) = c.refused {
             return Err(r);
         }
         if c.set.is_empty() {
-            return Err(Refusal::NoMatch);
+            return Err(Error::NoMatch);
         }
         Ok(c.set)
     }
@@ -552,7 +552,7 @@ impl<'a> BatchExpander<'a> {
 
     /// The batch, or the refusal to print.
     ///
-    /// **An empty batch is not [`Refusal::NoMatch`] when it is a continuation.** The first batch of
+    /// **An empty batch is not [`Error::NoMatch`] when it is a continuation.** The first batch of
     /// a sweep answers for the whole pattern, so a pattern matching nothing is refused there exactly
     /// as an unbatched one is; a later batch coming back empty means the sweep is over, which is a
     /// normal ending rather than a line that designated nothing. Getting this backwards would print
@@ -560,15 +560,15 @@ impl<'a> BatchExpander<'a> {
     ///
     /// # Errors
     ///
-    /// [`Refusal::NoMatch`] when the first batch of a sweep is empty, and
-    /// [`Refusal::MatchNotNameable`] for a match that cannot travel in a grant.
-    pub fn finish(self) -> Result<Batch, Refusal> {
+    /// [`Error::NoMatch`] when the first batch of a sweep is empty, and
+    /// [`Error::MatchNotNameable`] for a match that cannot travel in a grant.
+    pub fn finish(self) -> Result<Batch, Error> {
         let c = self.collector;
         if let Some(r) = c.refused {
             return Err(r);
         }
         if c.set.is_empty() && self.resume == Resume::Start {
-            return Err(Refusal::NoMatch);
+            return Err(Error::NoMatch);
         }
         Ok(Batch {
             names: c.set,
@@ -603,10 +603,10 @@ impl Batch {
 ///
 /// # Errors
 ///
-/// [`Refusal::PatternInPath`] for a pattern in any component but the last, and the refusal
-/// [`navigation::path`] answers for a token that is not a path, as the planner prints it.
-pub fn last_component_has_magic(token: &[u8]) -> Result<bool, Refusal> {
-    let parsed = navigation::path(token).map_err(crate::nav_refusal)?;
+/// [`Error::PatternInPath`] for a pattern in any component but the last, and the refusal
+/// [`navigation::Path::parse`] answers for a token that is not a path, as the planner prints it.
+pub fn last_component_has_magic(token: &[u8]) -> Result<bool, Error> {
+    let parsed = navigation::Path::parse(token).map_err(crate::nav_refusal)?;
     let steps = parsed.steps();
     let Some((last, lead)) = steps.split_last() else {
         return Ok(false);
@@ -615,7 +615,7 @@ pub fn last_component_has_magic(token: &[u8]) -> Result<bool, Refusal> {
         if let Step::Down(name) = step
             && byte_glob::has_magic(name)
         {
-            return Err(Refusal::PatternInPath);
+            return Err(Error::PatternInPath);
         }
     }
     Ok(match last {
@@ -648,24 +648,24 @@ impl Designation {
     }
 
     /// Add a name found here, or one the program may create. A full set is
-    /// [`Refusal::TooManyNames`], and a name that cannot travel in a grant
-    /// [`Refusal::MatchNotNameable`], rather than a smaller grant than the line said.
+    /// [`Error::TooManyNames`], and a name that cannot travel in a grant
+    /// [`Error::MatchNotNameable`], rather than a smaller grant than the line said.
     ///
     /// # Errors
     ///
-    /// [`Refusal::MatchNotNameable`] for a name that cannot travel in a grant, and
-    /// [`Refusal::TooManyNames`] when the set is full. The designation stays as it was.
-    pub fn try_add_name(&mut self, name: &[u8], is_directory: bool) -> Result<(), Refusal> {
+    /// [`Error::MatchNotNameable`] for a name that cannot travel in a grant, and
+    /// [`Error::TooManyNames`] when the set is full. The designation stays as it was.
+    pub fn try_add_name(&mut self, name: &[u8], is_directory: bool) -> Result<(), Error> {
         if self.names.contains(name) {
             return Ok(());
         }
         if Name::new(name).is_none() {
-            return Err(Refusal::MatchNotNameable);
+            return Err(Error::MatchNotNameable);
         }
         if self.names.try_push(name, is_directory).is_ok() {
             Ok(())
         } else {
-            Err(Refusal::TooManyNames)
+            Err(Error::TooManyNames)
         }
     }
 
@@ -794,7 +794,7 @@ mod tests {
     }
 
     /// Drive the expander over a listing, the way both `echo` and the planner do.
-    fn expand(pattern: &[u8], listing: &[(&[u8], bool)]) -> Result<NameSet, Refusal> {
+    fn expand(pattern: &[u8], listing: &[(&[u8], bool)]) -> Result<NameSet, Error> {
         let mut e = Expander::new(pattern);
         for &(name, is_directory) in listing {
             e.offer(name, is_directory);
@@ -832,8 +832,8 @@ mod tests {
     /// in [`Expander::finish`]: the expansion is the grant, so an empty expansion is an empty grant.
     #[test]
     fn a_pattern_that_matched_nothing_refuses_rather_than_passing_itself_through() {
-        assert_eq!(expand(b"*.rs", &DIRECTORY_LISTING), Err(Refusal::NoMatch));
-        assert!(!Refusal::NoMatch.message().contains("denied"));
+        assert_eq!(expand(b"*.rs", &DIRECTORY_LISTING), Err(Error::NoMatch));
+        assert!(!Error::NoMatch.message().contains("denied"));
         // A pattern is a well-formed component, so bash's pass-through would grant a name nobody
         // has yet.
         assert!(
@@ -853,7 +853,7 @@ mod tests {
         }
         let listing: [(&[u8], bool); MAXIMUM_NAMES + 1] =
             core::array::from_fn(|i| (&names[i][..], false));
-        assert_eq!(expand(b"a*", &listing), Err(Refusal::TooManyNames));
+        assert_eq!(expand(b"a*", &listing), Err(Error::TooManyNames));
         // Exactly the bound is fine: this is a ceiling that is met, not one with slack in it.
         assert_eq!(
             expand(b"a*", &listing[..MAXIMUM_NAMES]).unwrap().len(),
@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn a_matched_name_too_long_to_grant_refuses_the_whole_expansion() {
         let listing: [(&[u8], bool); 2] = [(b"one.txt", false), (&TOO_LONG, false)];
-        assert_eq!(expand(b"*", &listing), Err(Refusal::MatchNotNameable));
+        assert_eq!(expand(b"*", &listing), Err(Error::MatchNotNameable));
     }
 
     /// The dot rule, which is a policy about **how much a default grants** rather than a matching
@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn a_match_the_planner_would_refuse_typed_is_refused() {
         let listing: [(&[u8], bool); 2] = [(b"a:b", false), (b"ab", false)];
-        assert_eq!(expand(b"a*", &listing), Err(Refusal::MatchNotNameable));
+        assert_eq!(expand(b"a*", &listing), Err(Error::MatchNotNameable));
     }
 
     /// A listing that offered `.` and `..` would hand `.*` a parent's authority, so the line
@@ -916,8 +916,8 @@ mod tests {
     #[test]
     fn dot_and_dot_dot_in_a_listing_refuse_rather_than_grant() {
         let listing: [(&[u8], bool); 3] = [(b".", true), (b"..", true), (b".config", false)];
-        assert_eq!(expand(b".*", &listing), Err(Refusal::MatchNotNameable));
-        assert_eq!(expand(b"*", &listing), Err(Refusal::NoMatch));
+        assert_eq!(expand(b".*", &listing), Err(Error::MatchNotNameable));
+        assert_eq!(expand(b"*", &listing), Err(Error::NoMatch));
     }
 
     /// A pattern lives in the **last** component or nowhere, because selecting directories to walk
@@ -930,17 +930,17 @@ mod tests {
         assert_eq!(last_component_has_magic(b"logs/report.txt"), Ok(false));
         assert_eq!(
             last_component_has_magic(b"*/report.txt"),
-            Err(Refusal::PatternInPath)
+            Err(Error::PatternInPath)
         );
         assert_eq!(
             last_component_has_magic(b"a/*/b"),
-            Err(Refusal::PatternInPath)
+            Err(Error::PatternInPath)
         );
         // The refusals a path already has still come first: the token is parsed before anything
         // asks whether it has magic in it.
         assert_eq!(
             last_component_has_magic(b"/*/report.txt"),
-            Err(Refusal::PatternInPath)
+            Err(Error::PatternInPath)
         );
         // An absolute pattern is an ordinary pattern, expanded against the directory its leading
         // path names, which for a leading `/` is the holder's own root.
@@ -1015,7 +1015,7 @@ mod tests {
     }
 
     /// One batch over a listing, the way the shell's sweep drives it.
-    fn batch(pattern: &[u8], resume: Resume, listing: &[(&[u8], bool)]) -> Result<Batch, Refusal> {
+    fn batch(pattern: &[u8], resume: Resume, listing: &[(&[u8], bool)]) -> Result<Batch, Error> {
         let mut e = BatchExpander::new(pattern, resume);
         for &(name, is_directory) in listing {
             e.offer(name, is_directory);
@@ -1030,13 +1030,13 @@ mod tests {
 
     /// **The headline: a match too large to hand over is batched instead of refused**, and the
     /// batches partition the match exactly. No name is designated twice and none is dropped, which
-    /// is the property [`Refusal::TooManyNames`] was protecting by refusing outright.
+    /// is the property [`Error::TooManyNames`] was protecting by refusing outright.
     #[test]
     fn batches_partition_the_match_with_no_name_taken_twice_or_dropped() {
         let listing = twenty();
         assert_eq!(
             expand(b"b*.txt", &listing),
-            Err(Refusal::TooManyNames),
+            Err(Error::TooManyNames),
             "unbatched, this is the refusal batching exists to answer",
         );
 
@@ -1164,10 +1164,7 @@ mod tests {
     #[test]
     fn an_empty_batch_means_the_end_only_when_it_is_a_continuation() {
         let listing: [(&[u8], bool); 1] = [(b"a.txt", false)];
-        assert_eq!(
-            batch(b"*.rs", Resume::Start, &listing),
-            Err(Refusal::NoMatch)
-        );
+        assert_eq!(batch(b"*.rs", Resume::Start, &listing), Err(Error::NoMatch));
         let done = batch(b"*", Resume::After(Name::new(b"a.txt").unwrap()), &listing).unwrap();
         assert!(done.names.is_empty() && !done.more);
         assert_eq!(done.next_resume(), None);
@@ -1188,7 +1185,7 @@ mod tests {
         let over = [b'c'; ROOM + 1];
         assert_eq!(
             set.try_push(&over, false),
-            Err(NameSetFull::TooManyBytes),
+            Err(NameSetError::TooManyBytes),
             "one byte past MAXIMUM_NAME_SET_BYTES"
         );
         assert!(
@@ -1199,7 +1196,7 @@ mod tests {
         let got: [(&[u8], bool); 3] = [(&a, false), (&b, true), (&fits, false)];
         assert!(set.iter().eq(got.iter().copied()), "{set:?}");
         let listing: [(&[u8], bool); 3] = [(&a, false), (&b, false), (&over, false)];
-        assert_eq!(expand(b"*", &listing), Err(Refusal::TooManyNames));
+        assert_eq!(expand(b"*", &listing), Err(Error::TooManyNames));
     }
 
     /// **A batch is a prefix of the ordering even when its bytes, not its count, end it.** With a
@@ -1253,7 +1250,7 @@ mod tests {
         let listing: [(&[u8], bool); 2] = [(b"one.txt", false), (&TOO_LONG, false)];
         assert_eq!(
             batch(b"*", Resume::Start, &listing),
-            Err(Refusal::MatchNotNameable),
+            Err(Error::MatchNotNameable),
         );
     }
 
@@ -1305,18 +1302,18 @@ mod tests {
     }
 
     /// **A full set names the bound it met**: the count before the bytes, so a ninth short name
-    /// is [`NameSetFull::TooManyNames`] whatever room its bytes would leave.
+    /// is [`NameSetError::TooManyNames`] whatever room its bytes would leave.
     #[test]
     fn a_full_set_says_which_bound_it_met() {
         let mut set = NameSet::empty();
         for k in 0..MAXIMUM_NAMES {
             assert!(set.try_push(&[b'a' + k as u8], false).is_ok());
         }
-        assert_eq!(set.try_push(b"z", false), Err(NameSetFull::TooManyNames));
+        assert_eq!(set.try_push(b"z", false), Err(NameSetError::TooManyNames));
         // A held name is that cause before the set is counted, and a name no grant carries is
         // that cause before either.
-        assert_eq!(set.try_push(b"a", false), Err(NameSetFull::AlreadyHeld));
-        assert_eq!(set.try_push(b"", false), Err(NameSetFull::NotAName));
+        assert_eq!(set.try_push(b"a", false), Err(NameSetError::AlreadyHeld));
+        assert_eq!(set.try_push(b"", false), Err(NameSetError::NotAName));
         assert_eq!(set.len(), MAXIMUM_NAMES);
     }
 
@@ -1328,12 +1325,12 @@ mod tests {
         assert!(NameSet::one(&TOO_LONG, false).is_none());
         assert!(NameSet::one(b"a/b", false).is_none());
         let mut set = NameSet::empty();
-        assert_eq!(set.try_push(&TOO_LONG, false), Err(NameSetFull::NotAName));
+        assert_eq!(set.try_push(&TOO_LONG, false), Err(NameSetError::NotAName));
         assert!(set.is_empty(), "a refused name was kept");
         assert!(set.try_push(b"a", false).is_ok());
         assert_eq!(
             set.try_push(b"a", true),
-            Err(NameSetFull::AlreadyHeld),
+            Err(NameSetError::AlreadyHeld),
             "a name is held once"
         );
         assert_eq!(set.len(), 1);

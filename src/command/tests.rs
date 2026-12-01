@@ -11,11 +11,11 @@ fn a_one_grant_holdings_resolves_exactly_as_before() {
     assert_eq!(WITH_DIRECTORY.resolve(b"logs"), Ok(at(&[b"logs"])));
     assert_eq!(
         WITH_DIRECTORY.resolve(b".."),
-        Err(navigation::PathRefusal::AtYourRoot)
+        Err(navigation::PathError::AtYourRoot)
     );
     assert_eq!(
         WITH_DIRECTORY.serving_tree(&at(&[b"logs"])),
-        (navigation::GrantSide::First, at(&[b"logs"]))
+        (navigation::GrantSide::Own, at(&[b"logs"]))
     );
 }
 
@@ -28,23 +28,23 @@ fn a_mounted_tree_is_a_path_in_the_one_tree() {
     let usb = shell_holdings.resolve(b"/media/usb/photos").unwrap();
     assert_eq!(
         shell_holdings.serving_tree(&usb),
-        (navigation::GrantSide::Second, at(&[b"photos"]))
+        (navigation::GrantSide::Mounted, at(&[b"photos"]))
     );
     assert_eq!(
         shell_holdings.serving_tree(&at(&[b"media", b"usb"])),
         (
-            navigation::GrantSide::Second,
+            navigation::GrantSide::Mounted,
             navigation::DirectoryPath::root()
         )
     );
     // Beside the mount point and above it: the first tree.
     assert_eq!(
         shell_holdings.serving_tree(&at(&[b"media"])),
-        (navigation::GrantSide::First, at(&[b"media"]))
+        (navigation::GrantSide::Own, at(&[b"media"]))
     );
     assert_eq!(
         shell_holdings.serving_tree(&at(&[b"media", b"usbx"])),
-        (navigation::GrantSide::First, at(&[b"media", b"usbx"])),
+        (navigation::GrantSide::Own, at(&[b"media", b"usbx"])),
     );
     // `..` from the mount point, and from inside it, climbs the one tree.
     let mut standing = mounted();
@@ -52,15 +52,15 @@ fn a_mounted_tree_is_a_path_in_the_one_tree() {
     let up = standing.resolve(b"..").unwrap();
     assert_eq!(
         standing.serving_tree(&up),
-        (navigation::GrantSide::First, at(&[b"media"]))
+        (navigation::GrantSide::Own, at(&[b"media"]))
     );
     assert_eq!(
         standing.resolve(b"../../..").map(|_| ()),
-        Err(navigation::PathRefusal::AtYourRoot)
+        Err(navigation::PathError::AtYourRoot)
     );
     // `path_in_one_tree` is `serving_tree` reversed.
     assert_eq!(
-        shell_holdings.path_in_one_tree(navigation::GrantSide::Second, &at(&[b"photos"])),
+        shell_holdings.path_in_one_tree(navigation::GrantSide::Mounted, &at(&[b"photos"])),
         usb
     );
     assert!(MountedTree::mounted_at(navigation::DirectoryPath::root()).is_none());
@@ -101,7 +101,7 @@ fn a_bind_reaches_into_a_mount_and_cannot_hide_one() {
     let mut shell_holdings = mounted();
     assert_eq!(
         shell_holdings.bind(b"media", navigation::DirectoryPath::root()),
-        Err(navigation::BindRefusal::ReservedLabel),
+        Err(navigation::BindError::HidesMountPoint),
     );
     shell_holdings
         .bind(b"photos", at(&[b"media", b"usb", b"photos"]))
@@ -109,7 +109,7 @@ fn a_bind_reaches_into_a_mount_and_cannot_hide_one() {
     let p = shell_holdings.resolve(b"/photos/2026").unwrap();
     assert_eq!(
         shell_holdings.serving_tree(&p),
-        (navigation::GrantSide::Second, at(&[b"photos", b"2026"]))
+        (navigation::GrantSide::Mounted, at(&[b"photos", b"2026"]))
     );
 }
 
@@ -125,7 +125,7 @@ fn holdings_bind_surfaces_the_bind_tables_own_refusals() {
         .unwrap();
     assert_eq!(
         shell_holdings.bind(b"x", navigation::DirectoryPath::root()),
-        Err(navigation::BindRefusal::AlreadyBound),
+        Err(navigation::BindError::AlreadyBound),
     );
 }
 

@@ -6,7 +6,7 @@ the planner hands the program the names it matched, and no others.
 ```
 use grant_contract::*;
 use grant_plan::expansion::{Expander, Expansion};
-use grant_plan::{CommandLine, Refusal, ShellHoldings, parse, plan_against};
+use grant_plan::{CommandLine, Error, ShellHoldings, parse, plan_against};
 
 const REMOVE: Manifest = Manifest {
     program_argument: ProgramArgumentDeclaration::Forbidden,
@@ -38,7 +38,7 @@ assert!(names.iter().map(|(name, _)| name).eq([&b"a.log"[..], b"b.log"]));
 // Planned without its expansion, a pattern is refused rather than taken as a name.
 assert_eq!(
     plan_against(&run, REMOVE, &holdings, &Expansion::none()),
-    Err(Refusal::Unexpanded),
+    Err(Error::Unexpanded),
 );
-# Ok::<(), Refusal>(())
+# Ok::<(), Error>(())
 ```

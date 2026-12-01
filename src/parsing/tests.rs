@@ -77,7 +77,7 @@ fn words_take_the_quotes_off_and_end_at_the_first_misread() {
     );
     assert_eq!(
         misread.next(),
-        Some(Err(Refusal::UnclosedQuote { offset: 2 }))
+        Some(Err(Error::UnclosedQuote { offset: 2 }))
     );
     assert_eq!(misread.next(), None);
 }
@@ -88,7 +88,7 @@ fn words_take_the_quotes_off_and_end_at_the_first_misread() {
 fn a_quoted_span_is_one_token_however_many_spaces_are_in_it() {
     let tokens: std::vec::Vec<&[u8]> = Tokens::new(b"wc \"my notes.txt\"").collect();
     assert_eq!(tokens, [&b"wc"[..], &b"\"my notes.txt\""[..]]);
-    // The quotes stay on here: what a token *means* is `word::read`'s question, and keeping the
+    // The quotes stay on here: what a token *means* is `Word::read`'s question, and keeping the
     // two apart is what lets one place refuse `a"b"` for every scanner.
     let tokens: std::vec::Vec<&[u8]> = Tokens::new(b"echo 'a  b' c").collect();
     assert_eq!(tokens, [&b"echo"[..], &b"'a  b'"[..], &b"c"[..]]);
@@ -140,21 +140,21 @@ fn a_quoted_builtin_name_still_names_the_builtin() {
 #[test]
 fn a_misquoted_line_is_refused_ahead_of_everything_else() {
     let r = parse_invocation(b"wc 'my notes.txt");
-    assert_eq!(r.misquoted, Some(Refusal::UnclosedQuote { offset: 3 }));
+    assert_eq!(r.misquoted, Some(Error::UnclosedQuote { offset: 3 }));
     assert_eq!(
         plan(&r, WITH_DIRECTORY),
-        Err(Refusal::UnclosedQuote { offset: 3 })
+        Err(Error::UnclosedQuote { offset: 3 })
     );
     // Even when the program does not exist, so the ordering is real rather than incidental.
     let r = parse_invocation(b"nosuchprog 'x");
     assert_eq!(
         plan(&r, WITH_DIRECTORY),
-        Err(Refusal::UnclosedQuote { offset: 11 })
+        Err(Error::UnclosedQuote { offset: 11 })
     );
     // And the joining case.
     assert_eq!(
         parse_invocation(b"wc a\"b\"").misquoted,
-        Some(Refusal::PartlyQuoted { offset: 4 })
+        Some(Error::PartlyQuoted { offset: 4 })
     );
 }
 
@@ -205,12 +205,16 @@ fn help_is_a_builtin_and_everything_else_is_a_program() {
 
     // The navigation builtins parse to themselves. Builtins win over programs, so the program
     // namespace must never learn one of these names: it would be unreachable.
-    assert_eq!(parse(b"pwd"), CommandLine::Pwd);
-    assert_eq!(parse(b"cd deeper"), CommandLine::Cd(b"deeper"));
-    assert_eq!(parse(b"cd"), CommandLine::Cd(b""), "bare `cd` is your root");
-    assert_eq!(parse(b"ls"), CommandLine::Ls(b""));
-    assert_eq!(parse(b"ls  sub "), CommandLine::Ls(b"sub"));
-    assert_eq!(parse(b"mkdir logs"), CommandLine::Mkdir(b"logs"));
+    assert_eq!(parse(b"pwd"), CommandLine::PrintWorkingDirectory);
+    assert_eq!(parse(b"cd deeper"), CommandLine::ChangeDirectory(b"deeper"));
+    assert_eq!(
+        parse(b"cd"),
+        CommandLine::ChangeDirectory(b""),
+        "bare `cd` is your root"
+    );
+    assert_eq!(parse(b"ls"), CommandLine::List(b""));
+    assert_eq!(parse(b"ls  sub "), CommandLine::List(b"sub"));
+    assert_eq!(parse(b"mkdir logs"), CommandLine::MakeDirectory(b"logs"));
     assert_eq!(
         parse(b"touch logs"),
         CommandLine::Touch(TouchOperands {
@@ -417,7 +421,7 @@ fn a_second_integer_is_unexpected_not_ignored() {
         panic!()
     };
     assert_eq!(r.positionals(), [&b"3"[..], &b"5"[..]]);
-    assert_eq!(plan(&r, ShellHoldings::default()), Err(Refusal::Unexpected));
+    assert_eq!(plan(&r, ShellHoldings::default()), Err(Error::Unexpected));
 }
 
 #[test]
@@ -430,7 +434,7 @@ fn memory_flag_must_have_a_numeric_value() {
     assert_eq!(r.memory_grant, None);
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::MemoryGrantRequired)
+        Err(Error::MemoryGrantRequired)
     );
 }
 
@@ -498,7 +502,7 @@ fn assert_words(line: &[u8], want: &[&[u8]]) {
     assert!(got.iter().eq(want.iter().copied()));
 }
 
-fn refused(line: &[u8]) -> Refusal {
+fn refused(line: &[u8]) -> Error {
     write_argument_page(line, &mut [0u8; program_argument_contract::PAGE_BYTES]).unwrap_err()
 }
 
@@ -523,9 +527,9 @@ fn argv_carries_every_word_as_typed() {
 /// bytes quoted are one word.
 #[test]
 fn argv_refuses_an_unquoted_pattern_and_passes_a_quoted_one() {
-    assert_eq!(refused(b"rg foo *.rs"), Refusal::PatternInArguments);
+    assert_eq!(refused(b"rg foo *.rs"), Error::PatternInArguments);
     assert_words(b"rg foo '*.rs'", &[b"rg", b"foo", b"*.rs"]);
-    assert_eq!(refused(b"rg 'foo"), Refusal::UnclosedQuote { offset: 3 });
+    assert_eq!(refused(b"rg 'foo"), Error::UnclosedQuote { offset: 3 });
 }
 
 /// **A line that does not fit is refused whole**, and the page it was being written onto is
@@ -537,7 +541,7 @@ fn argv_refuses_a_line_past_one_page_and_leaves_no_argv() {
     let mut page = [0u8; program_argument_contract::PAGE_BYTES];
     assert_eq!(
         write_argument_page(&line, &mut page),
-        Err(Refusal::ArgumentsTooLong)
+        Err(Error::ArgumentsTooLong)
     );
     assert!(program_argument_contract::ArgumentPage::parse(&page).is_empty());
 }
@@ -569,7 +573,7 @@ fn a_line_that_exactly_fills_the_argument_page_is_taken() {
     assert_eq!(check_words(&exact[..capability - 4]), Ok(()));
     assert_eq!(
         check_words(&exact[..capability - 3]),
-        Err(Refusal::ArgumentsTooLong)
+        Err(Error::ArgumentsTooLong)
     );
     // The cost is bytes plus four, not four times the bytes: two 1,100-byte words fit.
     let mut two = [b'a'; 2201];

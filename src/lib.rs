@@ -35,7 +35,7 @@ pub use planning::{
     Streams, check_chain, input_file_grant, output_file_grant, plan_against,
     plan_against_with_streams,
 };
-pub use refusal::{CapabilityKind, Refusal};
+pub use refusal::{CapabilityKind, Error};
 // The rows the tests plan against, as a caller would pass them.
 #[cfg(test)]
 use test_support::rows;

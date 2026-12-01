@@ -85,10 +85,10 @@ fn push_one(mut set: NameSet, name: &[u8]) {
             let held = valid && before.contains(name);
             let counted = valid && !held && before.n == MAXIMUM_NAMES;
             match cause {
-                NameSetFull::NotAName => assert!(!valid),
-                NameSetFull::AlreadyHeld => assert!(held),
-                NameSetFull::TooManyNames => assert!(counted),
-                NameSetFull::TooManyBytes => {
+                NameSetError::NotAName => assert!(!valid),
+                NameSetError::AlreadyHeld => assert!(held),
+                NameSetError::TooManyNames => assert!(counted),
+                NameSetError::TooManyBytes => {
                     assert!(valid && !held && !counted);
                     assert!(before.name_bytes() + name.len() > MAXIMUM_NAME_SET_BYTES);
                 }

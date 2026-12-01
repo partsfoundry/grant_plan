@@ -5,16 +5,16 @@
 //! The crate root re-exports every public item.
 
 use crate::{
-    CommandLine, MAXIMUM_SHORT_OPTIONS, MAXIMUM_VERB_BYTES, Refusal, TouchOperands, parse_u64,
+    CommandLine, Error, MAXIMUM_SHORT_OPTIONS, MAXIMUM_VERB_BYTES, TouchOperands, parse_u64,
     split_first_word, verb_key, word,
 };
 
 /// **The tokens of a line, in order**: whitespace-separated, with the quotes left on. An
 /// iterator, so it allocates nothing and stops only at the end of the line; no token is lost to a
-/// full buffer.
+/// full buffer. The name is provisional.
 ///
 /// **Whitespace inside quotes is not a separator**. The quotes stay on the token, because this
-/// iterator's job is where a token ends and [`word::read`]'s is what it means; [`Words`]
+/// iterator's job is where a token ends and [`word::Word::read`]'s is what it means; [`Words`]
 /// asks both questions. That split is what lets [`parse_invocation`] refuse `a"b"` in one place
 /// instead of every scanner having to.
 ///
@@ -50,15 +50,15 @@ impl<'a> Iterator for Tokens<'a> {
 
 impl core::iter::FusedIterator for Tokens<'_> {}
 
-/// **The words of a line, in order**: each [`Tokens`] token read by [`word::read`], with
+/// **The words of a line, in order**: each [`Tokens`] token read by [`word::Word::read`], with
 /// its quotes taken off and whether they were there.
 ///
 /// A token whose quotes do not make sense is an `Err` carrying its offset into the line, and the
 /// iterator ends after it, because nothing after a misread word can be trusted to start where it
-/// seems to.
+/// seems to. The name is provisional.
 ///
 /// ```
-/// use grant_plan::{Refusal, Words};
+/// use grant_plan::{Error, Words};
 ///
 /// let mut words = Words::new(b"echo 'a  b' c");
 /// assert_eq!(words.next().unwrap().unwrap().text(), b"echo");
@@ -68,7 +68,7 @@ impl core::iter::FusedIterator for Tokens<'_> {}
 /// assert!(words.next().is_none());
 ///
 /// let mut misread = Words::new(b"echo x y\"z\"");
-/// assert!(matches!(misread.nth(2), Some(Err(Refusal::PartlyQuoted { offset: 8, .. }))));
+/// assert!(matches!(misread.nth(2), Some(Err(Error::PartlyQuoted { offset: 8, .. }))));
 /// assert!(misread.next().is_none());
 /// ```
 #[derive(Clone, Debug)]
@@ -89,12 +89,12 @@ impl<'a> Words<'a> {
 }
 
 impl<'a> Iterator for Words<'a> {
-    type Item = Result<word::Word<'a>, Refusal>;
+    type Item = Result<word::Word<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let token = self.tokens.next()?;
         let at = token.as_ptr() as usize - self.line.as_ptr() as usize;
-        let read = word::read(token).map_err(|r| r.shifted(at));
+        let read = word::Word::read(token).map_err(|r| r.shifted(at));
         if read.is_err() {
             self.tokens = Tokens::new(b"");
         }
@@ -107,11 +107,11 @@ impl core::iter::FusedIterator for Words<'_> {}
 /// The words a program hears, as [`write_argument_page`] writes them: each [`Words`] word's text,
 /// with an unquoted pattern refused, because the shell expands no pattern into a program's
 /// words.
-fn program_words(line: &[u8]) -> impl Iterator<Item = Result<&[u8], Refusal>> {
+fn program_words(line: &[u8]) -> impl Iterator<Item = Result<&[u8], Error>> {
     Words::new(line).map(|w| {
         let w = w?;
         if !w.is_quoted() && byte_glob::has_magic(w.text()) {
-            Err(Refusal::PatternInArguments)
+            Err(Error::PatternInArguments)
         } else {
             Ok(w.text())
         }
@@ -156,37 +156,37 @@ fn split_tokens<'a, 'b>(line: &'a [u8], out: &'b mut [&'a [u8]]) -> (&'b [&'a [u
 ///
 /// # Errors
 ///
-/// [`Refusal::UnclosedQuote`] or [`Refusal::PartlyQuoted`] for a word whose quotes do not
-/// make sense, [`Refusal::PatternInArguments`] for an unquoted pattern, and
-/// [`Refusal::ArgumentsTooLong`] when the words do not fit on one page.
+/// [`Error::UnclosedQuote`] or [`Error::PartlyQuoted`] for a word whose quotes do not
+/// make sense, [`Error::PatternInArguments`] for an unquoted pattern, and
+/// [`Error::ArgumentsTooLong`] when the words do not fit on one page.
 pub fn write_argument_page(
     line: &[u8],
     page: &mut [u8; program_argument_contract::PAGE_BYTES],
-) -> Result<u32, Refusal> {
+) -> Result<u32, Error> {
     let mut b =
-        program_argument_contract::PageBuilder::new(page).map_err(|_| Refusal::ArgumentsTooLong)?;
+        program_argument_contract::PageBuilder::new(page).map_err(|_| Error::ArgumentsTooLong)?;
     for w in program_words(line) {
-        b.push(w?).map_err(|_| Refusal::ArgumentsTooLong)?;
+        b.push(w?).map_err(|_| Error::ArgumentsTooLong)?;
     }
     Ok(b.finish())
 }
 
 /// **Whether [`write_argument_page`] would take `line`**, without a page to write on. The planner asks it, so a
 /// line is refused at the prompt, and in `caps`, before anything is spawned. Three reasons: quotes
-/// that do not make sense ([`word::read`]'s), an unquoted pattern
-/// ([`Refusal::PatternInArguments`]), and more than one page ([`Refusal::ArgumentsTooLong`]). There
+/// that do not make sense ([`word::Word::read`]'s), an unquoted pattern
+/// ([`Error::PatternInArguments`]), and more than one page ([`Error::ArgumentsTooLong`]). There
 /// is no word-count ceiling beyond the page, unlike [`parse_invocation`]'s sixteen tokens, because nothing
 /// here is placed into a slot.
 ///
 /// # Errors
 ///
 /// The refusals [`write_argument_page`] answers for the same line.
-pub fn check_words(line: &[u8]) -> Result<(), Refusal> {
+pub fn check_words(line: &[u8]) -> Result<(), Error> {
     let mut used = 0usize;
     for w in program_words(line) {
         used += program_argument_contract::record_bytes(w?.len());
         if used > program_argument_contract::MAXIMUM_RECORDS_BYTES {
-            return Err(Refusal::ArgumentsTooLong);
+            return Err(Error::ArgumentsTooLong);
         }
     }
     Ok(())
@@ -227,15 +227,15 @@ builtin_table! {
     b"caps" => |rest| CommandLine::Capabilities(rest),
     // A path operand is one designation however many slashes it has, so `trim` is all the
     // classification it needs.
-    b"cd" => |rest| CommandLine::Cd(rest.trim_ascii()),
+    b"cd" => |rest| CommandLine::ChangeDirectory(rest.trim_ascii()),
     b"echo" => |rest| CommandLine::Echo(rest),
     b"fg" => |rest| CommandLine::Foreground(rest.trim_ascii()),
     b"help" => |_rest| CommandLine::Help,
     b"jobs" => |_rest| CommandLine::Jobs,
     b"kill" => |rest| CommandLine::Kill(rest.trim_ascii()),
-    b"ls" => |rest| CommandLine::Ls(rest.trim_ascii()),
-    b"mkdir" => |rest| CommandLine::Mkdir(rest.trim_ascii()),
-    b"pwd" => |_rest| CommandLine::Pwd,
+    b"ls" => |rest| CommandLine::List(rest.trim_ascii()),
+    b"mkdir" => |rest| CommandLine::MakeDirectory(rest.trim_ascii()),
+    b"pwd" => |_rest| CommandLine::PrintWorkingDirectory,
     b"scope" => |rest| CommandLine::Scope(rest),
     b"time" => |rest| CommandLine::Time(rest),
     // One path, or with `-t` two words: the instant's text, unparsed, and then the name.
@@ -291,7 +291,7 @@ pub fn parse(line: &[u8]) -> CommandLine<'_> {
     let (first, rest) = split_first_word(trimmed);
     // A quoted builtin name still names the builtin. A first word whose quotes do not make sense
     // falls through to `parse_invocation`, the one place a quoting refusal is raised.
-    let Ok(first) = word::read(first) else {
+    let Ok(first) = word::Word::read(first) else {
         return run(line, trimmed);
     };
     // `rm` is deliberately not a builtin: a builtin runs with the shell's whole endowment, and a
@@ -454,7 +454,7 @@ pub fn parse_invocation(line: &[u8]) -> ParsedInvocation<'_> {
     while i < toks.len() {
         // The quotes come off before anything is classified: `"--mem"` is a name and `--mem` an
         // option, and checking for flags first would make a quoted name into a flag.
-        let (t, quoted) = match word::read(toks[i]) {
+        let (t, quoted) = match word::Word::read(toks[i]) {
             Ok(w) => (w.text, w.quoted),
             Err(r) => {
                 if misquoted.is_none() {
@@ -471,7 +471,9 @@ pub fn parse_invocation(line: &[u8]) -> ParsedInvocation<'_> {
             if i + 1 < toks.len() {
                 // Unquoted first, so `--mem "16"` is the same grant as `--mem 16`. Quoting decides
                 // what a word is and this one has to be a number either way.
-                memory_grant = word::read(toks[i + 1]).ok().and_then(|w| parse_u64(w.text));
+                memory_grant = word::Word::read(toks[i + 1])
+                    .ok()
+                    .and_then(|w| parse_u64(w.text));
                 i += 2;
             } else {
                 i += 1;
@@ -533,7 +535,7 @@ pub fn parse_invocation(line: &[u8]) -> ParsedInvocation<'_> {
 pub const MAXIMUM_POSITIONALS: usize = 4;
 
 /// The parsed form of a program invocation, before the manifest check. [`plan_against`](crate::plan_against) turns it into an
-/// [`Endowment`](crate::Endowment) or a [`Refusal`].
+/// [`Endowment`](crate::Endowment) or a [`Error`].
 ///
 /// **The positional tokens are deliberately unclassified here.** The parser knows the shape of a
 /// token, not what it means: which one is the integer argument and which is the file is a question
@@ -557,7 +559,7 @@ pub struct ParsedInvocation<'a> {
     /// The short-option letters typed, in order, filled prefix in `short_options[..short_option_count]`. Collected without
     /// knowing the program, because **an option letter is not authority**: what it may do is widen a
     /// grant, and that is decided in [`plan_against`] against the manifest, at the prompt, before
-    /// anything is spawned. A letter no manifest declares is [`Refusal::NoSuchOption`] there.
+    /// anything is spawned. A letter no manifest declares is [`Error::NoSuchOption`] there.
     short_options: [u8; MAXIMUM_SHORT_OPTIONS],
     short_option_count: usize,
     /// Which of [`positionals`](ParsedInvocation::positionals) were quoted, in the same order. A quoted word
@@ -570,14 +572,14 @@ pub struct ParsedInvocation<'a> {
     /// position would be the one way a typo could turn into a capability transfer, so it never
     /// reaches that position.
     pub(crate) unexpected: Option<&'a [u8]>,
-    /// **The line's quotes do not make sense** ([`Refusal::UnclosedQuote`] or
-    /// [`Refusal::PartlyQuoted`]), carried rather than returned because [`parse_invocation`] has no error
+    /// **The line's quotes do not make sense** ([`Error::UnclosedQuote`] or
+    /// [`Error::PartlyQuoted`]), carried rather than returned because [`parse_invocation`] has no error
     /// channel and because this is a fact about the *line*, not about any program.
     ///
     /// [`plan_against_with_streams`](crate::plan_against_with_streams) answers it **before** it resolves the program, which is the one place
     /// the ordering matters: a line whose words cannot be read has no reliable first word either, so
     /// "no such program" would be a true sentence about a name nobody typed.
-    pub(crate) misquoted: Option<Refusal>,
+    pub(crate) misquoted: Option<Error>,
 }
 
 impl<'a> ParsedInvocation<'a> {
@@ -600,10 +602,10 @@ impl<'a> ParsedInvocation<'a> {
         self.unexpected
     }
 
-    /// Why the line's quotes do not make sense, if they do not: [`Refusal::UnclosedQuote`] or
-    /// [`Refusal::PartlyQuoted`], which the planner answers before it resolves the program.
+    /// Why the line's quotes do not make sense, if they do not: [`Error::UnclosedQuote`] or
+    /// [`Error::PartlyQuoted`], which the planner answers before it resolves the program.
     #[must_use]
-    pub const fn misquoted(&self) -> Option<Refusal> {
+    pub const fn misquoted(&self) -> Option<Error> {
         self.misquoted
     }
 

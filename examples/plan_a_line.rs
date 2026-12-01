@@ -13,7 +13,7 @@ use grant_contract::{
 };
 use grant_plan::expansion::Expansion;
 use grant_plan::{
-    CommandLine, Endowment, Refusal, ShellHoldings, Streams, input_file_grant, line,
+    CommandLine, Endowment, Error, ShellHoldings, Streams, input_file_grant, line,
     output_file_grant, parse, plan_against_with_streams,
 };
 
@@ -49,7 +49,7 @@ const COUNT: Manifest = Manifest {
 
 /// Plan every stage of `text`, or answer the first refusal. The caller resolves a program's name
 /// to its manifest; here the only name is `count`.
-fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Refusal> {
+fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Error> {
     let split = line::split(text)?;
     let output = split
         .output()
@@ -62,10 +62,10 @@ fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Ref
     let mut plans = Vec::new();
     for (i, stage) in split.stages().iter().enumerate() {
         let CommandLine::Run(run) = parse(stage) else {
-            return Err(Refusal::NotAPipelineStage);
+            return Err(Error::NotAPipelineStage);
         };
         if run.program() != b"count" {
-            return Err(Refusal::NoSuchProgram);
+            return Err(Error::NoSuchProgram);
         }
         let streams = Streams::new(split.stage_sink(i, output), split.stage_source(i, input));
         plans.push(plan_against_with_streams(

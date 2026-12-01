@@ -154,19 +154,19 @@ fn an_option_the_manifest_does_not_declare_is_refused() {
     let CommandLine::Run(r) = parse(b"rm -q doomed") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::NoSuchOption));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::NoSuchOption));
     // A cluster is refused whole, on its first unknown letter: `-rq` must not half-apply.
     let CommandLine::Run(r) = parse(b"rm -rq doomed") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::NoSuchOption));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::NoSuchOption));
     // And a program that declares no options at all refuses every one.
     let CommandLine::Run(r) = parse(b"count -r 9") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::NoSuchOption));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::NoSuchOption));
     assert!(
-        !Refusal::NoSuchOption.message().contains("denied"),
+        !Error::NoSuchOption.message().contains("denied"),
         "a refusal is a fact about the command, never a policy",
     );
 }
@@ -179,13 +179,13 @@ fn rm_needs_an_operand_and_something_to_narrow() {
     let CommandLine::Run(r) = parse(b"rm") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::DirectoryRequired));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::DirectoryRequired));
     let CommandLine::Run(r) = parse(b"rm -rf") else {
         panic!()
     };
     assert_eq!(
         plan(&r, WITH_DIRECTORY),
-        Err(Refusal::DirectoryRequired),
+        Err(Error::DirectoryRequired),
         "options are not operands: `rm -rf` names nothing",
     );
 
@@ -194,7 +194,7 @@ fn rm_needs_an_operand_and_something_to_narrow() {
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::NoSuchCapability(CapabilityKind::File)),
+        Err(Error::NoSuchCapability(CapabilityKind::File)),
         "a shell granted no directory holds nothing that could back this",
     );
 }
@@ -207,19 +207,19 @@ fn a_directory_grant_cannot_be_named_out_of_the_shells_root() {
     let mut buf = [0u8; 512];
     let too_long = crate::test_support::with_too_long_name(b"rm ", &mut buf);
     for (line, want) in [
-        (&b"rm /.."[..], Refusal::FileNotNameable),
+        (&b"rm /.."[..], Error::FileNotNameable),
         (
             b"rm /../passwd",
-            Refusal::PathNotNameable(crate::navigation::PathRefusal::AtYourRoot),
+            Error::PathNotNameable(crate::navigation::PathError::AtYourRoot),
         ),
-        (b"rm ..", Refusal::FileNotNameable),
+        (b"rm ..", Error::FileNotNameable),
         (
             b"rm ../motd",
-            Refusal::PathNotNameable(crate::navigation::PathRefusal::AtYourRoot),
+            Error::PathNotNameable(crate::navigation::PathError::AtYourRoot),
         ),
         (
             too_long,
-            Refusal::PathNotNameable(crate::navigation::PathRefusal::NotAName),
+            Error::PathNotNameable(crate::navigation::PathError::NotAName),
         ),
     ] {
         let CommandLine::Run(r) = parse(line) else {
@@ -243,9 +243,9 @@ fn rm_takes_one_operand_because_a_manifest_grants_one_directory() {
     let CommandLine::Run(r) = parse(b"rm a b") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::Unexpected));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::Unexpected));
     assert!(
-        !Refusal::Unexpected.message().contains("no such"),
+        !Error::Unexpected.message().contains("no such"),
         "the second name is unplaceable, not unknown",
     );
 }
@@ -258,7 +258,7 @@ fn a_directory_grant_is_fixed_where_it_was_planned() {
     assert!(
         shell_holdings
             .working_directory
-            .apply(navigation::path(b"logs").unwrap().steps())
+            .apply(navigation::Path::parse(b"logs").unwrap().steps())
             .is_ok()
     );
     let CommandLine::Run(r) = parse(b"rm -r old") else {
@@ -284,7 +284,7 @@ const LISTING: [(&[u8], bool); 4] = [
 ];
 
 /// Expand a pattern over [`LISTING`], the way both `echo` and the shell's grant path do.
-fn expanded(pattern: &[u8]) -> Result<expansion::NameSet, Refusal> {
+fn expanded(pattern: &[u8]) -> Result<expansion::NameSet, Error> {
     let mut e = Expander::new(pattern);
     for (name, is_directory) in LISTING {
         e.offer(name, is_directory);
@@ -365,7 +365,7 @@ fn a_pattern_with_nothing_to_expand_it_against_is_refused_not_taken_literally() 
     let CommandLine::Run(r) = parse(b"rm *.txt") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::Unexpanded));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::Unexpanded));
     assert!(
         is_valid_file_name(b"*.txt"),
         "the refusal above is the ONLY thing stopping a pattern becoming a grantable name",
@@ -374,7 +374,7 @@ fn a_pattern_with_nothing_to_expand_it_against_is_refused_not_taken_literally() 
     // therefore nothing to expand against either.
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::NoSuchCapability(CapabilityKind::File)),
+        Err(Error::NoSuchCapability(CapabilityKind::File)),
     );
 }
 
@@ -386,14 +386,14 @@ fn an_empty_match_and_an_oversized_one_are_both_refused_before_anything_spawns()
     };
     // Nothing matched. The expander refuses first, and the planner refuses an empty set handed
     // to it anyway, so there are two doors and neither leads to a spawn.
-    assert_eq!(expanded(b"*.rs"), Err(Refusal::NoMatch));
+    assert_eq!(expanded(b"*.rs"), Err(Error::NoMatch));
     assert_eq!(
         super::plan(
             &r,
             WITH_DIRECTORY,
             Expansion::new(0, expansion::NameSet::empty())
         ),
-        Err(Refusal::NoMatch),
+        Err(Error::NoMatch),
     );
     // Too many matched: the grant is refused whole. Sixteen of seventeen names would have been
     // a preview and a transfer that disagreed.
@@ -406,9 +406,9 @@ fn an_empty_match_and_an_oversized_one_are_both_refused_before_anything_spawns()
     for n in &names {
         over.offer(&n[..], false);
     }
-    assert_eq!(over.finish(), Err(Refusal::TooManyNames));
+    assert_eq!(over.finish(), Err(Error::TooManyNames));
     assert!(
-        Refusal::TooManyNames.message().contains("8"),
+        Error::TooManyNames.message().contains("8"),
         "a bound the prompt will not name is a bound nobody can work around",
     );
 }
@@ -421,7 +421,7 @@ fn a_pattern_is_refused_where_it_cannot_mean_one_thing() {
     let CommandLine::Run(r) = parse(b"rm */old.txt") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::PatternInPath));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::PatternInPath));
 
     // A file grant takes one name, so a pattern that matched two has designated something this
     // program cannot be handed.
@@ -435,7 +435,7 @@ fn a_pattern_is_refused_where_it_cannot_mean_one_thing() {
             &WITH_DIRECTORY,
             &Expansion::new(0, expanded(b"*.txt").unwrap()),
         ),
-        Err(Refusal::AmbiguousFile),
+        Err(Error::AmbiguousFile),
     );
     // And one that matched exactly one name is a perfectly good way to name it.
     let CommandLine::Run(r) = parse(b"wc *.log") else {
@@ -461,7 +461,7 @@ fn a_pattern_is_resolved_where_the_shell_was_standing() {
     assert!(
         shell_holdings
             .working_directory
-            .apply(navigation::path(b"logs").unwrap().steps())
+            .apply(navigation::Path::parse(b"logs").unwrap().steps())
             .is_ok()
     );
     let CommandLine::Run(r) = parse(b"rm -r 2026/*.txt") else {
@@ -519,7 +519,7 @@ fn a_program_that_hears_words_is_planned_whatever_its_words_are() {
     // And a line `argv` would refuse is refused here, at the prompt, before anything is sent.
     assert_eq!(
         plan(&parse_invocation(b"search *.rs"), WITH_DIRECTORY),
-        Err(Refusal::PatternInArguments)
+        Err(Error::PatternInArguments)
     );
 }
 
@@ -532,10 +532,10 @@ fn the_isolation_form_is_reserved_and_says_it_is_not_built() {
     let CommandLine::Run(r) = parse(b"swish -c ls") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::IsolationNotBuilt));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::IsolationNotBuilt));
     // And nothing else is reserved: an unknown word is still just unknown.
     let CommandLine::Run(r) = parse(b"swishy -c ls") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::NoSuchProgram));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::NoSuchProgram));
 }

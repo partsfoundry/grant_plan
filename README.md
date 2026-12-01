@@ -8,7 +8,7 @@
 The command-line logic of a capability shell, where naming a resource on the line is what grants
 it. `parse` turns a line of bytes into a builtin or a program invocation. `plan_against` places an
 invocation's words into the grants a program's manifest declares and answers an `Endowment`, which
-is exactly what to hand the child. A line the manifest does not allow gets a typed `Refusal` the
+is exactly what to hand the child. A line the manifest does not allow gets a typed `Error` the
 shell prints at the prompt, before anything runs.
 
 The manifest types come from `grant_contract`; this crate knows no program, so the caller resolves
@@ -23,7 +23,7 @@ A program that reads one file named on the line and takes one option, `-v`:
 ```rust
 use grant_contract::*;
 use grant_plan::expansion::Expansion;
-use grant_plan::{CommandLine, Refusal, ShellHoldings, parse, plan_against};
+use grant_plan::{CommandLine, Error, ShellHoldings, parse, plan_against};
 
 const COUNT: Manifest = Manifest {
     program_argument: ProgramArgumentDeclaration::Forbidden,
@@ -52,13 +52,13 @@ const COUNT: Manifest = Manifest {
     startup: StartupContract::Native,
 };
 
-fn main() -> Result<(), Refusal> {
+fn main() -> Result<(), Error> {
     // A shell that holds one directory to grant from, standing at its root.
     let holdings = ShellHoldings::with_directory();
 
     let CommandLine::Run(run) = parse(b"count -v notes.txt") else { unreachable!() };
     let plan = plan_against(&run, COUNT, &holdings, &Expansion::none())?;
-    let file = plan.file.ok_or(Refusal::FileRequired)?;
+    let file = plan.file.ok_or(Error::FileRequired)?;
     assert_eq!(file.name.as_bytes(), b"notes.txt");
     assert!(!file.writable);
     assert_ne!(plan.short_options, 0);
@@ -67,7 +67,7 @@ fn main() -> Result<(), Refusal> {
     let CommandLine::Run(run) = parse(b"count -x notes.txt") else { unreachable!() };
     assert_eq!(
         plan_against(&run, COUNT, &holdings, &Expansion::none()),
-        Err(Refusal::NoSuchOption),
+        Err(Error::NoSuchOption),
     );
     Ok(())
 }
