@@ -7,7 +7,7 @@ Expected to fail: the harness's `assert_eq!(pushed, fits)`, or the bounds check 
 diff --git a/src/expansion.rs b/src/expansion.rs
 --- a/src/expansion.rs
 +++ b/src/expansion.rs
-@@ -160,7 +160,7 @@
+@@ -198,7 +198,7 @@
  
      /// Whether `len` more bytes of name fit beside what is held.
      fn has_room_for(&self, len: usize) -> bool {
@@ -15,4 +15,4 @@ diff --git a/src/expansion.rs b/src/expansion.rs
 +        self.n < MAXIMUM_NAMES && self.name_bytes() + len <= MAXIMUM_NAME_SET_BYTES + MAXIMUM_NAME_BYTES
      }
  
-     /// Add a name. [`NameSetFull`] if the set is full, by count or by bytes, or the name cannot
+     /// Add a name. A [`NameSetFull`] cause if the set is full, by count or by bytes, or the name

@@ -208,10 +208,19 @@ fn a_directory_grant_cannot_be_named_out_of_the_shells_root() {
     let too_long = crate::test_support::with_too_long_name(b"rm ", &mut buf);
     for (line, want) in [
         (&b"rm /.."[..], Refusal::FileNotNameable),
-        (b"rm /../passwd", Refusal::FileNotNameable),
+        (
+            b"rm /../passwd",
+            Refusal::PathNotNameable(crate::navigation::PathRefusal::AtYourRoot),
+        ),
         (b"rm ..", Refusal::FileNotNameable),
-        (b"rm ../motd", Refusal::FileNotNameable),
-        (too_long, Refusal::FileNotNameable),
+        (
+            b"rm ../motd",
+            Refusal::PathNotNameable(crate::navigation::PathRefusal::AtYourRoot),
+        ),
+        (
+            too_long,
+            Refusal::PathNotNameable(crate::navigation::PathRefusal::NotAName),
+        ),
     ] {
         let CommandLine::Run(r) = parse(line) else {
             panic!()

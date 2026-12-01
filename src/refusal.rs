@@ -5,6 +5,7 @@
 /// Why an invocation was refused, decided at the prompt before any spawn. Each variant maps to one
 /// legible line; [`Refusal::message`] is the fixed half, host-tested so the wording cannot drift.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum Refusal {
     /// The named program does not exist. Also where a mistyped builtin lands, since with the `run`
     /// verb gone the first word is either a builtin or a program name.
@@ -32,15 +33,20 @@ pub enum Refusal {
     /// option can widen a grant (`rm -r`), so a shell that silently dropped one would be a shell
     /// whose printed preview and actual transfer could disagree.
     NoSuchOption,
-    /// The named file is not something this shell can express: empty, a component longer than a
-    /// granted name may be (`file_system_contract::grant::MAXIMUM_NAME_BYTES`), deeper or longer than
-    /// the shell tracks, or a path that designates a directory rather than a file.
+    /// The named file is not something a grant can carry: a path that designates a directory
+    /// rather than a file (`..`, `/`), or a name a grant cannot hold. A path the shell cannot walk,
+    /// a component too long to be a name among them, is [`Refusal::PathNotNameable`].
     FileNotNameable,
+    /// **A path the shell cannot walk**, with the cause, which [`core::error::Error::source`]
+    /// answers: a component that is not a name, too deep, too long, or `..` above the root.
+    /// Provisional name.
+    PathNotNameable(crate::navigation::PathRefusal),
     /// The program takes no memory grant, but `--mem` was given.
     MemoryGrantForbidden,
     /// The program requires a memory grant, but none was given.
     MemoryGrantRequired,
     /// `--mem N` was outside the program's declared range.
+    #[non_exhaustive]
     MemoryGrantOutOfRange {
         /// The fewest pages the program accepts.
         minimum: u64,
@@ -82,33 +88,61 @@ pub enum Refusal {
     // on a channel nobody will ever write to.
     /// **`>` or `<` with nothing after it.** A redirection is a designation, and there is nothing
     /// designated.
-    NoRedirectTarget,
+    #[non_exhaustive]
+    NoRedirectTarget {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **One stage, two destinations** (`date > a > b`), or two inputs. Neither "the last wins" nor
     /// "the first wins" is a rule anybody should have to remember.
-    RedirectRepeated,
+    #[non_exhaustive]
+    RedirectRepeated {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **A redirection somewhere a pipeline already answers the question.** `a > f | b` says where
     /// `a`'s bytes go and then pipes them somewhere else. Refused rather than resolved by
     /// precedence.
-    RedirectMidPipeline,
+    #[non_exhaustive]
+    RedirectMidPipeline {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **A word after a redirection's name** (`< f wc`). The spelling this shell takes is `wc < f`.
     /// Refusing the other order is what keeps a stage's text a slice of the
     /// line, and `grant_plan` has no allocator.
-    WordAfterRedirect,
+    #[non_exhaustive]
+    WordAfterRedirect {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **A pipeline stage with no command in it** (`| wc`, `a |`).
     ///
     /// **`a || b` is not this**: `||` is a connector, and the shell splits on it before [`line::split`](crate::line::split) ever sees the line, so that spelling is two
     /// commands rather than a pipeline with a hole in it. A `||` still reaches this function in a
     /// direct call, which is why the sequence splitter has to run first rather than merely usually
     /// running first.
-    EmptyStage,
+    #[non_exhaustive]
+    EmptyStage {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **More stages than one line may carry**
     /// ([`line::MAXIMUM_STAGES`](crate::line::MAXIMUM_STAGES)). A ceiling on processes and
     /// endpoints, not on a buffer.
-    TooManyStages,
+    #[non_exhaustive]
+    TooManyStages {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **A pattern where a redirection's name goes.** A redirection designates one destination and
     /// a pattern designates a set, so even a pattern that matched exactly one name would make what
     /// the line writes to depend on what is in the directory.
-    PatternInRedirect,
+    #[non_exhaustive]
+    PatternInRedirect {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **This program's output is not a byte stream**, so there is nothing for `>` or `|` to
     /// substitute. See [`OutputDeclaration`](crate::OutputDeclaration): a program that
     /// declares `OutputDeclaration::Words` answers with a number in a register, and a file sink
@@ -152,12 +186,20 @@ pub enum Refusal {
     /// **A quote that never closes** (`wc 'my notes.txt`). The line is refused whole rather than
     /// run to the last complete word, because a line missing its end designates something nobody
     /// typed. See [`word`](crate::word).
-    UnclosedQuote,
+    #[non_exhaustive]
+    UnclosedQuote {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **A quote that wraps part of a word** (`a"b"`, `'it''s'`). Every token here is a slice of
     /// the line you typed, so two quoted pieces cannot be joined into one word; the alternative is
     /// a byte buffer, and `grant_plan` has no allocator. Refused rather than misread, because both
     /// readings (join them, or take the quotes literally) would be silently wrong. See [`word`](crate::word).
-    PartlyQuoted,
+    #[non_exhaustive]
+    PartlyQuoted {
+        /// Where the refusal stands: a byte offset into the bytes the refusing function read.
+        offset: usize,
+    },
     /// **A connector with nothing on one side of it** (`&& date`, `date &&`). The mirror of
     /// [`EmptyStage`](Refusal::EmptyStage) one level out: `&&` asks about a command that ran, and
     /// there is no command.
@@ -249,6 +291,7 @@ impl Refusal {
             Refusal::AmbiguousFile => {
                 "is granted one file, and that pattern matched more than one name"
             }
+            Refusal::PathNotNameable(_) => "that is not a path this shell can walk",
             Refusal::MemoryGrantForbidden => "takes no memory grant; drop the --mem",
             Refusal::MemoryGrantRequired => "needs a memory grant; add --mem <pages>",
             Refusal::MemoryGrantOutOfRange { .. } => "memory grant is out of the range it declares",
@@ -260,20 +303,24 @@ impl Refusal {
             // The operators' refusals. Each says what the line designates rather than what was
             // denied, in the same voice as the grant refusals above: nothing here consults a
             // permission, and a pipeline that could not be built is a line that did not name one.
-            Refusal::NoRedirectTarget => "a redirection names a file; this one names nothing",
-            Refusal::RedirectRepeated => {
+            Refusal::NoRedirectTarget { .. } => {
+                "a redirection names a file; this one names nothing"
+            }
+            Refusal::RedirectRepeated { .. } => {
                 "one output and one input to a stage: this line names two of one of them"
             }
-            Refusal::RedirectMidPipeline => {
+            Refusal::RedirectMidPipeline { .. } => {
                 "the pipeline already says where that goes: only the first stage takes input and \
                  only the last is redirected"
             }
-            Refusal::WordAfterRedirect => {
+            Refusal::WordAfterRedirect { .. } => {
                 "the redirection goes last: write 'wc < report.txt', not '< report.txt wc'"
             }
-            Refusal::EmptyStage => "a pipeline stage with no command in it",
-            Refusal::TooManyStages => "that is more stages than one line carries (at most 4)",
-            Refusal::PatternInRedirect => {
+            Refusal::EmptyStage { .. } => "a pipeline stage with no command in it",
+            Refusal::TooManyStages { .. } => {
+                "that is more stages than one line carries (at most 4)"
+            }
+            Refusal::PatternInRedirect { .. } => {
                 "a redirection names one file, and a pattern designates a set"
             }
             Refusal::NotAByteStream => {
@@ -300,8 +347,10 @@ impl Refusal {
             // Quoting and sequencing. Each names what the line is missing rather than what it did wrong,
             // and the quoting pair say *why* the shape is the shape: a token here is a slice of
             // what you typed, so there is nothing to join pieces into.
-            Refusal::UnclosedQuote => "a quote here is never closed, so the line ends mid-name",
-            Refusal::PartlyQuoted => {
+            Refusal::UnclosedQuote { .. } => {
+                "a quote here is never closed, so the line ends mid-name"
+            }
+            Refusal::PartlyQuoted { .. } => {
                 "quote a whole word: this shell hands a name over as the bytes you typed, so it \
                  cannot join pieces of one"
             }
@@ -319,6 +368,40 @@ impl Refusal {
             Refusal::ScopeCannotRestore => ScopedBlock::CannotRestore.message(),
             Refusal::IsolationNotBuilt => ScopedBlock::IsolationNotBuilt.message(),
             Refusal::GroupingParentheses => ScopedBlock::GroupingParentheses.message(),
+        }
+    }
+}
+
+/// Prints [`Refusal::message`]. A program name or token the shell prefixes is the shell's to add.
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// [`Refusal::PathNotNameable`] answers its path refusal from `source`; every other refusal has
+/// no cause beneath it.
+impl core::error::Error for Refusal {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Refusal::PathNotNameable(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+impl Refusal {
+    /// The same refusal with its offset moved on by `by`, for a refusal read from a token that
+    /// starts `by` bytes into the bytes the caller was given. A refusal with no offset is unchanged.
+    pub(crate) fn shifted(self, by: usize) -> Self {
+        match self {
+            Refusal::UnclosedQuote { offset } => Refusal::UnclosedQuote {
+                offset: offset + by,
+            },
+            Refusal::PartlyQuoted { offset } => Refusal::PartlyQuoted {
+                offset: offset + by,
+            },
+            other => other,
         }
     }
 }

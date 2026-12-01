@@ -79,12 +79,20 @@ fn push_one(mut set: NameSet, name: &[u8]) {
             assert_eq!(set.last(), Some(name));
             assert_eq!(set.is_directory[set.n - 1], is_directory);
         }
-        Err(NameSetFull) => {
-            assert!(
-                !crate::is_valid_file_name(name)
-                    || before.contains(name)
-                    || before.n == MAXIMUM_NAMES
-            );
+        Err(cause) => {
+            // Each cause is the first check that fails, in the order `try_push` asks them.
+            let valid = crate::is_valid_file_name(name);
+            let held = valid && before.contains(name);
+            let counted = valid && !held && before.n == MAXIMUM_NAMES;
+            match cause {
+                NameSetFull::NotAName => assert!(!valid),
+                NameSetFull::AlreadyHeld => assert!(held),
+                NameSetFull::TooManyNames => assert!(counted),
+                NameSetFull::TooManyBytes => {
+                    assert!(valid && !held && !counted);
+                    assert!(before.name_bytes() + name.len() > MAXIMUM_NAME_SET_BYTES);
+                }
+            }
             assert_eq!(set.n, before.n);
             // Element by element: the array `==` is a comparison loop over every slot.
             for k in 0..MAXIMUM_NAMES {

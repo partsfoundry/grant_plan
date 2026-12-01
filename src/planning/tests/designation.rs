@@ -482,13 +482,20 @@ fn a_name_that_cannot_travel_as_a_grant_is_refused_at_the_prompt() {
     // that was asked something meaningless.
     let mut buf = [0u8; 512];
     let too_long = crate::test_support::with_too_long_name(b"wc ", &mut buf);
-    for line in [too_long, b"wc .."] {
+    // The long name is no path component at all; `..` is a path, and it names no file.
+    for (line, want) in [
+        (
+            too_long,
+            Refusal::PathNotNameable(crate::navigation::PathRefusal::NotAName),
+        ),
+        (b"wc ..", Refusal::FileNotNameable),
+    ] {
         let CommandLine::Run(r) = parse(line) else {
             panic!()
         };
         assert_eq!(
             plan_against(&r, READS_A_FILE, WITH_DIRECTORY),
-            Err(Refusal::FileNotNameable),
+            Err(want),
             "{}",
             core::str::from_utf8(line).unwrap(),
         );
@@ -519,7 +526,12 @@ fn a_name_that_cannot_travel_as_a_grant_is_refused_at_the_prompt() {
         panic!()
     };
     let refused = plan_against(&r, READS_A_FILE, deep);
-    assert_eq!(refused, Err(Refusal::FileNotNameable));
+    assert_eq!(
+        refused,
+        Err(Refusal::PathNotNameable(
+            crate::navigation::PathRefusal::AtYourRoot
+        ))
+    );
     assert!(!refused.unwrap_err().message().contains("denied"));
 }
 
@@ -582,7 +594,9 @@ fn a_name_is_resolved_against_the_shells_position_at_grant_time() {
     };
     assert_eq!(
         plan_against(&r, READS_A_FILE, WITH_DIRECTORY),
-        Err(Refusal::FileNotNameable),
+        Err(Refusal::PathNotNameable(
+            crate::navigation::PathRefusal::AtYourRoot
+        )),
         "a grant cannot name its way out of the shell's root",
     );
 }
