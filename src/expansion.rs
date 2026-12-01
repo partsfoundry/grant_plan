@@ -770,10 +770,10 @@ mod tests {
         extern crate std;
         use std::string::ToString;
         let causes = [
-            NameSetFull::NotAName,
-            NameSetFull::AlreadyHeld,
-            NameSetFull::TooManyNames,
-            NameSetFull::TooManyBytes,
+            NameSetError::NotAName,
+            NameSetError::AlreadyHeld,
+            NameSetError::TooManyNames,
+            NameSetError::TooManyBytes,
         ];
         for (i, a) in causes.iter().enumerate() {
             let m = a.message();
@@ -788,7 +788,7 @@ mod tests {
             }
         }
         assert_eq!(
-            NameSetFull::TooManyNames.message(),
+            NameSetError::TooManyNames.message(),
             "that matches more names than one grant carries"
         );
     }
