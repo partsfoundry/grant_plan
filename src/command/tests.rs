@@ -139,3 +139,24 @@ fn a_second_tree_remembers_where_it_is_mounted() {
     assert_eq!(second.mount_point(), at);
     assert!(MountedTree::mounted_at(navigation::DirectoryPath::root()).is_none());
 }
+
+/// The holdings' setters each change what their getter answers: a new shell holds no directory
+/// and no mount, and one made with a directory holds that and still no mount.
+#[test]
+fn each_holdings_setter_changes_what_its_getter_answers() {
+    let mut h = ShellHoldings::new();
+    assert!(!h.holds_directory());
+    assert_eq!(h.mounted(), None);
+    assert!(ShellHoldings::with_directory().holds_directory());
+    assert_eq!(ShellHoldings::with_directory().mounted(), None);
+    h.set_holds_directory(true);
+    assert!(h.holds_directory());
+    h.set_holds_directory(false);
+    assert!(!h.holds_directory());
+    let tree = MountedTree::mounted_at(at(&[b"media", b"usb"]));
+    assert!(tree.is_some());
+    h.set_mounted(tree);
+    assert_eq!(h.mounted(), tree);
+    h.set_mounted(None);
+    assert_eq!(h.mounted(), None);
+}

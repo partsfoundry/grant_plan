@@ -1012,4 +1012,14 @@ mod tests {
         assert_eq!(l.stage_source(1, None), Source::Pipe);
         assert_eq!(l.stage_source(2, None), Source::Pipe);
     }
+
+    /// The line answers the name after `2>` as its diagnostics, and `None` without one.
+    #[test]
+    fn diagnostics_answers_the_name_after_two_greater_than() {
+        assert_eq!(
+            split(b"date 2> err").unwrap().diagnostics(),
+            Some(&b"err"[..])
+        );
+        assert_eq!(split(b"date").unwrap().diagnostics(), None);
+    }
 }

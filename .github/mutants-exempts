@@ -3,20 +3,21 @@
 # A line without a reason is refused, and a line naming a survivor that no longer exists is
 # refused too, so this list can only shrink by a diff that says why.
 
-src/command.rs:267 # RECURSIVE is `1 << 0`, and `1 >> 0` is the same bit
+src/command.rs:277 # RECURSIVE is `1 << 0`, and `1 >> 0` is the same bit
 src/expansion.rs:279 # `offer` returns on a name the set already holds, so no name equal to a held one reaches the comparison
-src/expansion.rs:474 # `offer` returns on a name the set already holds, so no name equal to a held one reaches the comparison
-src/line.rs:361 # `i *= 1` never advances, so the command-word scan never ends; the tests hang rather than pass
-src/line.rs:405 # `i *= 1` never advances, so the whitespace skip never ends; the tests hang rather than pass
-src/line.rs:437 # `j *= 1` never advances, so the redirection target scan never ends; the tests hang rather than pass
-src/word.rs:196 # `j *= 1` never advances, so the token scan never ends; the tests hang rather than pass
+src/expansion.rs:545 # `offer` returns on a name the set already holds, so no name equal to a held one reaches the comparison
+src/line.rs:380 # `i *= 1` never advances, so the command-word scan never ends; the tests hang rather than pass
+src/line.rs:424 # `i *= 1` never advances, so the whitespace skip never ends; the tests hang rather than pass
+src/line.rs:456 # `j *= 1` never advances, so the redirection target scan never ends; the tests hang rather than pass
+src/word.rs:210 # `j *= 1` never advances, so the token scan never ends; the tests hang rather than pass
 src/lexing.rs:50 # `i *= 1` never advances, so the whitespace skip never ends; the tests hang rather than pass
-src/parsing.rs:32 # each mutant keeps the token loop running past its bounds or its last slot, so it never ends; the tests hang rather than pass
-src/parsing.rs:35 # each mutant keeps the whitespace skip from ending; the tests hang rather than pass
-src/parsing.rs:36 # `i *= 1` never advances, so the whitespace skip never ends; the tests hang rather than pass
-src/parsing.rs:39 # each mutant keeps the token scan from ending; the tests hang rather than pass
-src/parsing.rs:41 # `i -= 1` steps back and `i *= 1` stays put, so the token scan never ends; the tests hang rather than pass
-src/parsing.rs:399 # `i -= 1` steps back and `i *= 1` stays put on a misquoted token, so the walk never ends; the tests hang rather than pass
-src/parsing.rs:410 # `i -= 2` steps back and `i *= 2` stays at zero on `--mem` and its value, so the walk never ends; the tests hang rather than pass
-src/parsing.rs:412 # `i -= 1` steps back and `i *= 1` stays put on a trailing `--mem`, so the walk never ends; the tests hang rather than pass
-src/parsing.rs:441 # `i *= 1` never advances, so the token walk never ends; the tests hang rather than pass
+src/parsing.rs:128 # each mutant keeps the token loop running past its bounds or its last slot, so it never ends; the tests hang rather than pass
+src/parsing.rs:131 # each mutant keeps the whitespace skip from ending; the tests hang rather than pass
+src/parsing.rs:132 # `i *= 1` never advances, so the whitespace skip never ends; the tests hang rather than pass
+src/parsing.rs:135 # each mutant keeps the token scan from ending; the tests hang rather than pass
+src/parsing.rs:137 # `i -= 1` steps back and `i *= 1` stays put, so the token scan never ends; the tests hang rather than pass
+src/parsing.rs:464 # `i -= 1` steps back and `i *= 1` stays put on a misquoted token, so the walk never ends; the tests hang rather than pass
+src/parsing.rs:477 # `i -= 2` steps back and `i *= 2` stays at zero on `--mem` and its value, so the walk never ends; the tests hang rather than pass
+src/parsing.rs:479 # `i -= 1` steps back and `i *= 1` stays put on a trailing `--mem`, so the walk never ends; the tests hang rather than pass
+src/parsing.rs:508 # `i *= 1` never advances, so the token walk never ends; the tests hang rather than pass
+src/navigation.rs:254 # `self.front *= 1` stays at the first component, so the iterator never ends; the tests hang rather than pass

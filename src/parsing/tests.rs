@@ -641,3 +641,24 @@ fn the_earliest_token_nothing_can_place_is_named_when_the_line_is_also_too_long(
         parse_invocation(b"p -9 --mem 1 --mem 1 --mem 1 --mem 1 --mem 1 --mem 1 --mem 1 a b");
     assert_eq!(parsed.unexpected, Some(&b"-9"[..]));
 }
+
+/// The accessors answer what the line said: the `--mem` count, the token nothing can place, and
+/// why the quotes do not make sense, each `None` on a line without one.
+#[test]
+fn the_invocation_accessors_answer_what_the_line_said() {
+    let CommandLine::Run(r) = parse(b"deplete --mem 4") else {
+        panic!("a program line")
+    };
+    assert_eq!(r.memory_grant(), Some(4));
+    assert_eq!(r.unexpected(), None);
+    assert_eq!(r.misquoted(), None);
+    let CommandLine::Run(r) = parse(b"cat --bogus") else {
+        panic!("a program line")
+    };
+    assert_eq!(r.memory_grant(), None);
+    assert_eq!(r.unexpected(), Some(&b"--bogus"[..]));
+    let CommandLine::Run(r) = parse(b"cat \"notes") else {
+        panic!("a program line")
+    };
+    assert!(matches!(r.misquoted(), Some(Error::UnclosedQuote { .. })));
+}

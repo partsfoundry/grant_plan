@@ -526,3 +526,23 @@ fn the_both_ends_refusal_names_the_fix() {
             .contains("give it a reader that is not this shell"),
     );
 }
+
+/// Each setter on [`Streams`] changes its own stream and leaves the other two as they were, and a
+/// new pair has no `2>` until one is recorded.
+#[test]
+fn each_stream_setter_changes_its_own_stream() {
+    let (filed, _) = plan_line(b"date > report.txt", WITH_DIRECTORY).unwrap();
+    let line::Sink::File(file, mode) = filed[0].unwrap().sink else {
+        panic!("`>` names a file")
+    };
+    let mut streams = Streams::new(line::Sink::Pipe, line::Source::Pipe);
+    assert_eq!(streams.diagnostics(), None);
+    streams.set_source(line::Source::File(file));
+    assert_eq!(streams.source(), line::Source::File(file));
+    streams.set_diagnostics(Some((file, mode)));
+    assert_eq!(streams.diagnostics(), Some((file, mode)));
+    assert_eq!(streams.source(), line::Source::File(file));
+    assert_eq!(streams.sink(), line::Sink::Pipe);
+    streams.set_diagnostics(None);
+    assert_eq!(streams.diagnostics(), None);
+}
