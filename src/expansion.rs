@@ -720,6 +720,36 @@ mod tests {
     /// A name one byte longer than a grant carries.
     const TOO_LONG: [u8; MAXIMUM_NAME_BYTES + 1] = [b'x'; MAXIMUM_NAME_BYTES + 1];
 
+    /// Each cause of a full set prints its own line, in the lower case and without the period the
+    /// errors decision asks for, and `Display` prints that line.
+    #[test]
+    fn each_name_set_cause_prints_its_own_line() {
+        extern crate std;
+        use std::string::ToString;
+        let causes = [
+            NameSetFull::NotAName,
+            NameSetFull::AlreadyHeld,
+            NameSetFull::TooManyNames,
+            NameSetFull::TooManyBytes,
+        ];
+        for (i, a) in causes.iter().enumerate() {
+            let m = a.message();
+            assert!(
+                m.starts_with(|c: char| c.is_ascii_lowercase()),
+                "{a:?}: {m}"
+            );
+            assert!(!m.ends_with('.'), "{a:?}: {m}");
+            assert_eq!(a.to_string(), m);
+            for b in &causes[i + 1..] {
+                assert_ne!(m, b.message(), "{a:?} and {b:?} print the same line");
+            }
+        }
+        assert_eq!(
+            NameSetFull::TooManyNames.message(),
+            "that matches more names than one grant carries"
+        );
+    }
+
     /// Drive the expander over a listing, the way both `echo` and the planner do.
     fn expand(pattern: &[u8], listing: &[(&[u8], bool)]) -> Result<NameSet, Refusal> {
         let mut e = Expander::new(pattern);
