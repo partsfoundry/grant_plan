@@ -19,9 +19,9 @@ use grant_contract::{
     StartupContract, WordGrant,
 };
 use grant_plan::expansion::Expansion;
-use grant_plan::navigation::{DirectoryPath, path};
+use grant_plan::navigation::{DirectoryPath, Path};
 use grant_plan::{
-    CommandLine, Refusal, ShellHoldings, Streams, input_file_grant, line, output_file_grant, parse,
+    CommandLine, Error, ShellHoldings, Streams, input_file_grant, line, output_file_grant, parse,
     plan_against_with_streams,
 };
 use libfuzzer_sys::fuzz_target;
@@ -96,25 +96,23 @@ fn manifest(selector: u8) -> Manifest {
 
 /// What the shell holds, as the selector byte names it.
 fn holdings(selector: u8) -> ShellHoldings {
-    let mut holdings = ShellHoldings {
-        directory: selector & 1 != 0,
-        ..ShellHoldings::default()
-    };
+    let mut holdings = ShellHoldings::new();
+    holdings.set_holds_directory(selector & 1 != 0);
     if selector & 0b10 != 0
-        && let Ok(below) = path(b"work").and_then(|p| DirectoryPath::default().resolve(&p))
+        && let Ok(below) = Path::parse(b"work").and_then(|p| DirectoryPath::default().resolve(&p))
     {
-        holdings.working_directory = below;
+        holdings.set_working_directory(below);
     }
     holdings
 }
 
 /// A refusal always has a sentence to print, and the sentence is never empty.
-fn check(refusal: Refusal) {
+fn check(refusal: Error) {
     assert!(!refusal.message().is_empty(), "{refusal:?} has no sentence");
 }
 
 /// Plan every stage of `text`, checking what `split` answers on the way.
-fn plan_line(text: &[u8], manifest: Manifest, holdings: &ShellHoldings) -> Result<(), Refusal> {
+fn plan_line(text: &[u8], manifest: Manifest, holdings: &ShellHoldings) -> Result<(), Error> {
     let split = line::split(text)?;
     let start = text.as_ptr() as usize;
     let mut previous_end = start;
@@ -132,22 +130,18 @@ fn plan_line(text: &[u8], manifest: Manifest, holdings: &ShellHoldings) -> Resul
         previous_end = at + stage.len();
     }
     let output = split
-        .output
+        .output()
         .map(|name| output_file_grant(name, holdings))
         .transpose()?;
     let input = split
-        .input
+        .input()
         .map(|name| input_file_grant(name, holdings))
         .transpose()?;
     for (i, stage) in split.stages().iter().enumerate() {
         let CommandLine::Run(run) = parse(stage) else {
             continue;
         };
-        let streams = Streams {
-            sink: split.stage_sink(i, output),
-            source: split.stage_source(i, input),
-            diagnostics: None,
-        };
+        let streams = Streams::new(split.stage_sink(i, output), split.stage_source(i, input));
         if let Err(refusal) =
             plan_against_with_streams(&run, manifest, holdings, &Expansion::none(), &streams)
         {
