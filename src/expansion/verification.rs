@@ -192,7 +192,7 @@ fn a_batch_is_the_front_of_the_byte_order() {
 /// ascending byte order, so matching it byte for byte checks the order too.
 fn offer_one(more: bool, name: &[u8], bytes: &[u8], ends: [u16; MAXIMUM_NAMES]) {
     let mut expander = BatchExpander::new(b"*", Resume::Start);
-    expander.set = held_names(MAXIMUM_NAMES);
+    expander.collector.set = held_names(MAXIMUM_NAMES);
     expander.more = more;
     expander.offer(name, false);
     let Ok(batch) = expander.finish() else {

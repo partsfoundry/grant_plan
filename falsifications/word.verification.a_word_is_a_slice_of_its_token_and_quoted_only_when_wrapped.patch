@@ -7,12 +7,12 @@ Expected to fail: the harness's `assert!(!w.text.contains(&quote))`, or its chec
 diff --git a/src/word.rs b/src/word.rs
 --- a/src/word.rs
 +++ b/src/word.rs
-@@ -156,7 +156,7 @@
-     let inner = &token[1..];
-     match inner.iter().position(|&b| b == first) {
-         // The closing quote is the last byte, so the pair wraps the whole token.
--        Some(at) if at + 2 == token.len() => Ok(Word {
-+        Some(at) if at + 2 <= token.len() => Ok(Word {
-             text: &token[1..token.len() - 1],
-             quoted: true,
-         }),
+@@ -155,7 +155,7 @@
+         let inner = &token[1..];
+         match inner.iter().position(|&b| b == first) {
+             // The closing quote is the last byte, so the pair wraps the whole token.
+-            Some(at) if at + 2 == token.len() => Ok(Word {
++            Some(at) if at + 2 <= token.len() => Ok(Word {
+                 text: &token[1..token.len() - 1],
+                 quoted: true,
+             }),
