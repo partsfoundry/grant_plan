@@ -51,50 +51,7 @@ pub struct Streams {
 ///
 /// The refusals of [`plan_against_with_streams`], with no operators on the line.
 ///
-/// # Examples
-///
-/// `rm *.log`, where the pattern is the grant: the shell expands it against the directory and
-/// the planner hands the program the names it matched, and no others.
-///
-/// ```
-/// use grant_contract::*;
-/// use grant_plan::expansion::{Expander, Expansion};
-/// use grant_plan::{CommandLine, Refusal, ShellHoldings, parse, plan_against};
-///
-/// const REMOVE: Manifest = Manifest {
-///     program_argument: ProgramArgumentDeclaration::Forbidden,
-///     memory_grant: MemoryGrantDeclaration::Forbidden,
-///     file: FileGrantDeclaration::Forbidden,
-///     directory: DirectoryGrantDeclaration::Required { subtree_option: None },
-///     short_options: ShortOptions::new(b""),
-///     output: OutputDeclaration::Bytes,
-///     input: InputDeclaration::Forbidden,
-///     reports: true,
-///     // The remaining fields declare nothing.
-/// #   interruptible: false, clock: false, domain: false, configuration: false, entropy: false,
-/// #   network: false, machine: false, share: false, reboot: false, sync: false, installer: false,
-/// #   catalog: false, indexes: IndexStoreDeclaration::Forbidden, activation_directory: false,
-/// #   console_input: false, startup: StartupContract::Native,
-/// };
-///
-/// let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
-/// let CommandLine::Run(run) = parse(b"rm *.log") else { unreachable!() };
-/// let mut expander = Expander::new(b"*.log");
-/// for name in [&b"a.log"[..], b"b.log", b"keep.txt"] {
-///     expander.offer(name, false);
-/// }
-/// let expanded = Expansion::new(0, expander.finish()?);
-/// let plan = plan_against(&run, REMOVE, &holdings, &expanded)?;
-/// let names = plan.directory.unwrap().names;
-/// assert!(names.iter().map(|(name, _)| name).eq([&b"a.log"[..], b"b.log"]));
-///
-/// // Planned without its expansion, a pattern is refused rather than taken as a name.
-/// assert_eq!(
-///     plan_against(&run, REMOVE, &holdings, &Expansion::none()),
-///     Err(Refusal::Unexpanded),
-/// );
-/// # Ok::<(), Refusal>(())
-/// ```
+#[doc = include_str!("planning/plan_against_example.md")]
 pub fn plan_against(
     run: &ParsedInvocation<'_>,
     m: Manifest,
@@ -534,50 +491,7 @@ fn check_streams(m: Manifest, streams: Streams) -> Result<line::Diagnostics, Ref
 /// [`Refusal::NoReaderStage`] when the shell feeds the head of a chain whose tail comes back to
 /// it and no stage absorbs the stream first.
 ///
-/// # Examples
-///
-/// `filter < in.txt > out.txt`, where `filter` writes while it reads, through a shell that
-/// writes `in.txt` into the stage and reads `out.txt` back from it:
-///
-/// ```
-/// use grant_plan::expansion::Expansion;
-/// use grant_plan::line::split;
-/// use grant_plan::{CommandLine, Refusal, ShellHoldings, Streams, check_chain};
-/// use grant_plan::{input_file_grant, output_file_grant, parse, plan_against_with_streams};
-/// # use grant_contract::*;
-/// # const FILTER: Manifest = Manifest {
-/// #     program_argument: ProgramArgumentDeclaration::Forbidden,
-/// #     memory_grant: MemoryGrantDeclaration::Forbidden,
-/// #     file: FileGrantDeclaration::Forbidden,
-/// #     directory: DirectoryGrantDeclaration::Forbidden,
-/// #     short_options: ShortOptions::new(b""),
-/// #     output: OutputDeclaration::Bytes,
-/// #     input: InputDeclaration::Required { writes_while_reading: true },
-/// #     reports: true, interruptible: false, clock: false, domain: false, configuration: false,
-/// #     entropy: false, network: false, machine: false, share: false, reboot: false, sync: false,
-/// #     installer: false, catalog: false, indexes: IndexStoreDeclaration::Forbidden,
-/// #     activation_directory: false, console_input: false, startup: StartupContract::Native,
-/// # };
-///
-/// let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
-/// let line = split(b"filter < in.txt > out.txt")?;
-/// let input = line.input.map(|name| input_file_grant(name, &holdings)).transpose()?;
-/// let output = line.output.map(|name| output_file_grant(name, &holdings)).transpose()?;
-/// let CommandLine::Run(run) = parse(line.stages()[0]) else { unreachable!() };
-/// let streams = Streams {
-///     sink: line.stage_sink(0, output),
-///     source: line.stage_source(0, input),
-///     diagnostics: None,
-/// };
-/// let plan = plan_against_with_streams(&run, FILTER, &holdings, &Expansion::none(), &streams)?;
-/// // The shell would feed the stage and wait on it at once, which one wait point cannot do.
-/// assert_eq!(check_chain(true, &[Some(plan)]), Err(Refusal::NoReaderStage));
-/// // With the output going to the terminal instead, nothing comes back to the shell.
-/// let to_terminal = Streams { sink: line.stage_sink(0, None), ..streams };
-/// let plan = plan_against_with_streams(&run, FILTER, &holdings, &Expansion::none(), &to_terminal)?;
-/// assert_eq!(check_chain(true, &[Some(plan)]), Ok(()));
-/// # Ok::<(), Refusal>(())
-/// ```
+#[doc = include_str!("planning/check_chain_example.md")]
 pub fn check_chain(shell_feeds_head: bool, plans: &[Option<Endowment>]) -> Result<(), Refusal> {
     if !shell_feeds_head {
         return Ok(());
