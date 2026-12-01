@@ -76,7 +76,8 @@ fn main() -> Result<(), Refusal> {
 `cargo run --example plan_a_line` plans a whole line, with its pipes and redirections.
 
 The planning values are plain data with no heap behind them. On a 64-bit target an `Endowment` is
-4,344 bytes and a `ShellHoldings` 3,312, so a caller with a small stack passes them by reference.
+4,344 bytes and a `ShellHoldings` 3,312.
+A caller with a small stack passes them by reference.
 
 ## What is proven
 
