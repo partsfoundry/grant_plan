@@ -21,13 +21,57 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Streams {
     /// Where the program's standard output goes.
-    pub sink: Sink,
+    pub(crate) sink: Sink,
     /// Where the program's standard input comes from.
-    pub source: Source,
+    pub(crate) source: Source,
     /// **The file a `2>` named, and what it does to what is in it**, or `None` for a line with no
     /// `2>` on it. It is the *question* the line asked; [`Endowment::diagnostics`] is the answer,
     /// because whether there is a second stream at all is the manifest's to say.
-    pub diagnostics: Option<(FileGrant, line::Mode)>,
+    pub(crate) diagnostics: Option<(FileGrant, line::Mode)>,
+}
+
+impl Streams {
+    /// A stage's two streams, with no `2>` on the line.
+    pub const fn new(sink: Sink, source: Source) -> Self {
+        Streams {
+            sink,
+            source,
+            diagnostics: None,
+        }
+    }
+
+    /// Where the program's standard output goes.
+    #[must_use]
+    pub const fn sink(&self) -> Sink {
+        self.sink
+    }
+
+    /// Send the program's standard output to `sink`.
+    pub fn set_sink(&mut self, sink: Sink) {
+        self.sink = sink;
+    }
+
+    /// Where the program's standard input comes from.
+    #[must_use]
+    pub const fn source(&self) -> Source {
+        self.source
+    }
+
+    /// Take the program's standard input from `source`.
+    pub fn set_source(&mut self, source: Source) {
+        self.source = source;
+    }
+
+    /// The file a `2>` named and what it does to what is in it, or `None`.
+    #[must_use]
+    pub const fn diagnostics(&self) -> Option<(FileGrant, line::Mode)> {
+        self.diagnostics
+    }
+
+    /// Record the file a `2>` named, or `None` for a line with none.
+    pub fn set_diagnostics(&mut self, diagnostics: Option<(FileGrant, line::Mode)>) {
+        self.diagnostics = diagnostics;
+    }
 }
 
 /// Check a parsed invocation against a program's manifest and produce the exact [`Endowment`] to

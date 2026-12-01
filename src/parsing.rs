@@ -1,4 +1,4 @@
-//! **Reading a line**: `tokenize`, `write_argument_page`, `parse`, the `user` and `vouch` verbs, `parse_invocation`,
+//! **Reading a line**: `Tokens`, `Words`, `write_argument_page`, `parse`, the `user` and `vouch` verbs, `parse_invocation`,
 //! and `ParsedInvocation`. `parse_invocation` is the only thing that builds a `ParsedInvocation`, so its fields stay private
 //! here.
 //!
@@ -9,21 +9,117 @@ use crate::{
     split_first_word, verb_key, word,
 };
 
-/// Split a command line into whitespace-separated tokens, writing them into `out` and returning
-/// the filled prefix. A tiny `no_std` tokenizer: no allocation, bounded by `out.len()`. Tokens
-/// past `out.len()` are not returned; [`parse_invocation`], which gives it sixteen slots, refuses the
-/// first of them rather than losing it, so a caller that needs every token reads a line it knows
-/// to be short, or walks it one token at a time as `for_each_word` does.
+/// **The tokens of a line, in order**: whitespace-separated, with the quotes left on. An
+/// iterator, so it allocates nothing and stops only at the end of the line; no token is lost to a
+/// full buffer.
 ///
-/// **Whitespace inside quotes is not a separator**. The quotes stay on the token,
-/// because this function's job is where a token ends and [`word::read`]'s is what it means; a
-/// caller that wants the name rather than the spelling asks for it. That split is what lets
-/// [`parse_invocation`] refuse `a"b"` in one place instead of every scanner having to.
-pub fn tokenize<'a, 'b>(line: &'a [u8], out: &'b mut [&'a [u8]]) -> &'b [&'a [u8]] {
-    split_tokens(line, out).0
+/// **Whitespace inside quotes is not a separator**. The quotes stay on the token, because this
+/// iterator's job is where a token ends and [`word::read`]'s is what it means; [`Words`]
+/// asks both questions. That split is what lets [`parse_invocation`] refuse `a"b"` in one place
+/// instead of every scanner having to.
+///
+/// ```
+/// use grant_plan::Tokens;
+///
+/// let tokens: Vec<&[u8]> = Tokens::new(b"wc  \"my notes.txt\" -l ").collect();
+/// assert_eq!(tokens, [&b"wc"[..], b"\"my notes.txt\"", b"-l"]);
+/// ```
+#[derive(Clone, Debug)]
+#[must_use = "an iterator does nothing until it is read"]
+pub struct Tokens<'a> {
+    rest: &'a [u8],
 }
 
-/// [`tokenize`], and also the part of `line` it did not reach because `out` was full: empty when
+impl<'a> Tokens<'a> {
+    /// The tokens of `line`.
+    pub const fn new(line: &'a [u8]) -> Self {
+        Tokens { rest: line }
+    }
+}
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let mut one = [&b""[..]; 1];
+        let (token, rest) = split_tokens(self.rest, &mut one);
+        self.rest = rest;
+        token.first().copied()
+    }
+}
+
+impl core::iter::FusedIterator for Tokens<'_> {}
+
+/// **The words of a line, in order**: each [`Tokens`] token read by [`word::read`], with
+/// its quotes taken off and whether they were there.
+///
+/// A token whose quotes do not make sense is an `Err` carrying its offset into the line, and the
+/// iterator ends after it, because nothing after a misread word can be trusted to start where it
+/// seems to.
+///
+/// ```
+/// use grant_plan::{Refusal, Words};
+///
+/// let mut words = Words::new(b"echo 'a  b' c");
+/// assert_eq!(words.next().unwrap().unwrap().text(), b"echo");
+/// let quoted = words.next().unwrap().unwrap();
+/// assert_eq!((quoted.text(), quoted.is_quoted()), (&b"a  b"[..], true));
+/// assert_eq!(words.next().unwrap().unwrap().text(), b"c");
+/// assert!(words.next().is_none());
+///
+/// let mut misread = Words::new(b"echo x y\"z\"");
+/// assert!(matches!(misread.nth(2), Some(Err(Refusal::PartlyQuoted { offset: 8, .. }))));
+/// assert!(misread.next().is_none());
+/// ```
+#[derive(Clone, Debug)]
+#[must_use = "an iterator does nothing until it is read"]
+pub struct Words<'a> {
+    line: &'a [u8],
+    tokens: Tokens<'a>,
+}
+
+impl<'a> Words<'a> {
+    /// The words of `line`.
+    pub const fn new(line: &'a [u8]) -> Self {
+        Words {
+            line,
+            tokens: Tokens::new(line),
+        }
+    }
+}
+
+impl<'a> Iterator for Words<'a> {
+    type Item = Result<word::Word<'a>, Refusal>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let token = self.tokens.next()?;
+        let at = token.as_ptr() as usize - self.line.as_ptr() as usize;
+        let read = word::read(token).map_err(|r| r.shifted(at));
+        if read.is_err() {
+            self.tokens = Tokens::new(b"");
+        }
+        Some(read)
+    }
+}
+
+impl core::iter::FusedIterator for Words<'_> {}
+
+/// The words a program hears, as [`write_argument_page`] writes them: each [`Words`] word's text,
+/// with an unquoted pattern refused, because the shell expands no pattern into a program's
+/// words.
+fn program_words(line: &[u8]) -> impl Iterator<Item = Result<&[u8], Refusal>> {
+    Words::new(line).map(|w| {
+        let w = w?;
+        if !w.is_quoted() && byte_glob::has_magic(w.text()) {
+            Err(Refusal::PatternInArguments)
+        } else {
+            Ok(w.text())
+        }
+    })
+}
+
+/// The tokenizer behind [`Tokens`]: the tokens of `line` that fit in `out`, and also the part of
+/// `line` it did not reach because `out` was full: empty when
 /// every token fit, and otherwise a slice that starts at or before the first token left over.
 fn split_tokens<'a, 'b>(line: &'a [u8], out: &'b mut [&'a [u8]]) -> (&'b [&'a [u8]], &'a [u8]) {
     let mut n = 0;
@@ -69,9 +165,9 @@ pub fn write_argument_page(
 ) -> Result<u32, Refusal> {
     let mut b =
         program_argument_contract::PageBuilder::new(page).map_err(|_| Refusal::ArgumentsTooLong)?;
-    for_each_word(line, &mut |w| {
-        b.push(w).map_err(|_| Refusal::ArgumentsTooLong)
-    })?;
+    for w in program_words(line) {
+        b.push(w?).map_err(|_| Refusal::ArgumentsTooLong)?;
+    }
     Ok(b.finish())
 }
 
@@ -87,47 +183,15 @@ pub fn write_argument_page(
 /// The refusals [`write_argument_page`] answers for the same line.
 pub fn check_words(line: &[u8]) -> Result<(), Refusal> {
     let mut used = 0usize;
-    for_each_word(line, &mut |w| {
-        used += program_argument_contract::record_bytes(w.len());
+    for w in program_words(line) {
+        used += program_argument_contract::record_bytes(w?.len());
         if used > program_argument_contract::MAXIMUM_RECORDS_BYTES {
-            Err(Refusal::ArgumentsTooLong)
-        } else {
-            Ok(())
+            return Err(Refusal::ArgumentsTooLong);
         }
-    })
+    }
+    Ok(())
 }
 
-/// Every word of `line`, quotes off, with an unquoted pattern refused. The one walk [`write_argument_page`] and
-/// [`check_words`] share, so the check and the page cannot disagree about what a word is, and the
-/// shell's designation walks it too, so it designates from the same words the
-/// program hears.
-///
-/// # Errors
-///
-/// [`Refusal::UnclosedQuote`] or [`Refusal::PartlyQuoted`] for a word whose quotes do not
-/// make sense, with its offset into `line`, [`Refusal::PatternInArguments`] for an unquoted
-/// pattern, and any refusal `f` answers, which ends the walk there.
-pub fn for_each_word(
-    line: &[u8],
-    f: &mut dyn FnMut(&[u8]) -> Result<(), Refusal>,
-) -> Result<(), Refusal> {
-    let mut rest = line;
-    loop {
-        let mut one = [&b""[..]; 1];
-        let Some(&token) = tokenize(rest, &mut one).first() else {
-            return Ok(());
-        };
-        // `token` is a slice of `rest`, so what follows it is everything after its last byte.
-        let end = token.as_ptr() as usize - rest.as_ptr() as usize + token.len();
-        rest = &rest[end..];
-        let at = token.as_ptr() as usize - line.as_ptr() as usize;
-        let w = word::read(token).map_err(|r| r.shifted(at))?;
-        if !w.quoted && byte_glob::has_magic(w.text) {
-            return Err(Refusal::PatternInArguments);
-        }
-        f(w.text)?;
-    }
-}
 /// One table of the builtins: each word, and the [`CommandLine`] it answers given the rest of the
 /// line. It writes both [`BUILTINS`] and the lookup [`parse`] makes, so a builtin cannot answer in
 /// `parse` and be missing from the list, or the reverse.
@@ -311,6 +375,7 @@ pub fn kill_operands(tail: &[u8]) -> Result<(bool, usize), NoJobNamed> {
 
 /// **What `user` was asked to do.**
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum UserVerb<'a> {
     /// `user suspend <name>`: list the identity as suspended.
     Suspend(&'a [u8]),
@@ -445,8 +510,7 @@ pub fn parse_invocation(line: &[u8]) -> ParsedInvocation<'_> {
     // `MAXIMUM_POSITIONALS`: dropping it would lose authority the person typed. The first
     // unplaceable token in line order is the one named, so a flag earlier on the line wins.
     if unexpected.is_none() {
-        let mut one = [&b""[..]; 1];
-        unexpected = tokenize(left_over, &mut one).first().copied();
+        unexpected = Tokens::new(left_over).next();
     }
 
     ParsedInvocation {
@@ -479,14 +543,14 @@ pub const MAXIMUM_POSITIONALS: usize = 4;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct ParsedInvocation<'a> {
     /// The program name as typed (may not resolve).
-    pub program: &'a [u8],
+    pub(crate) program: &'a [u8],
     /// **The whole invocation as it was typed**, which is what a program that hears words is given
     /// ([`ProgramArgumentDeclaration::Words`]). Everything else here is a classification of it, and a
     /// classification is exactly what such a program must not get.
     line: &'a [u8],
     /// `--mem N`, if given. Recognized before or after the program name, so `fill --mem 16` and
     /// `--mem 16 fill` grant the same.
-    pub memory_grant: Option<u64>,
+    pub(crate) memory_grant: Option<u64>,
     /// The positional tokens after the program name, in order, filled prefix in `positional_tokens[..positional_count]`.
     positional_tokens: [&'a [u8]; MAXIMUM_POSITIONALS],
     positional_count: usize,
@@ -505,7 +569,7 @@ pub struct ParsedInvocation<'a> {
     /// authority the user thought they were granting. A **flag** that fell through to the file
     /// position would be the one way a typo could turn into a capability transfer, so it never
     /// reaches that position.
-    pub unexpected: Option<&'a [u8]>,
+    pub(crate) unexpected: Option<&'a [u8]>,
     /// **The line's quotes do not make sense** ([`Refusal::UnclosedQuote`] or
     /// [`Refusal::PartlyQuoted`]), carried rather than returned because [`parse_invocation`] has no error
     /// channel and because this is a fact about the *line*, not about any program.
@@ -513,10 +577,36 @@ pub struct ParsedInvocation<'a> {
     /// [`plan_against_with_streams`](crate::plan_against_with_streams) answers it **before** it resolves the program, which is the one place
     /// the ordering matters: a line whose words cannot be read has no reliable first word either, so
     /// "no such program" would be a true sentence about a name nobody typed.
-    pub misquoted: Option<Refusal>,
+    pub(crate) misquoted: Option<Refusal>,
 }
 
 impl<'a> ParsedInvocation<'a> {
+    /// The program name as typed, which may not resolve.
+    #[must_use]
+    pub const fn program(&self) -> &'a [u8] {
+        self.program
+    }
+
+    /// `--mem N`, if the line gave it.
+    #[must_use]
+    pub const fn memory_grant(&self) -> Option<u64> {
+        self.memory_grant
+    }
+
+    /// A token nothing can place, which the planner refuses: a flag-shaped token that is not
+    /// `--mem`, or one past [`MAXIMUM_POSITIONALS`].
+    #[must_use]
+    pub const fn unexpected(&self) -> Option<&'a [u8]> {
+        self.unexpected
+    }
+
+    /// Why the line's quotes do not make sense, if they do not: [`Refusal::UnclosedQuote`] or
+    /// [`Refusal::PartlyQuoted`], which the planner answers before it resolves the program.
+    #[must_use]
+    pub const fn misquoted(&self) -> Option<Refusal> {
+        self.misquoted
+    }
+
     /// The positional tokens, in the order typed. [`plan_against`](crate::plan_against) places them into the slots the
     /// manifest declares; nothing else should interpret them.
     pub fn positionals(&self) -> &[&'a [u8]] {
@@ -551,7 +641,7 @@ mod verification;
 mod tests;
 
 /// **The line's verb**: its second word, quotes off, as the program will hear it as `argv[1]`
-/// (`for_each_word`'s reading, which `grant_plan::write_argument_page` assembles the page from), followed by a
+/// (the reading [`write_argument_page`] assembles the page from), followed by a
 /// space and the third word when both fit in [`MAXIMUM_VERB_BYTES`] bytes, which is the key a verb with
 /// an option has (`list -u`). `None` when there is no second word, when it is longer than
 /// [`MAXIMUM_VERB_BYTES`], or when it holds a space itself, so a quoted `'list -u'` is no verb. Copied
@@ -560,14 +650,13 @@ pub fn line_verb<'o>(line: &[u8], out: &'o mut [u8; MAXIMUM_VERB_BYTES]) -> Opti
     let mut seen = 0usize;
     let mut held = [[0u8; MAXIMUM_VERB_BYTES]; 2];
     let mut lens = [None; 2];
-    let _ = for_each_word(line, &mut |w| {
+    for w in program_words(line).map_while(Result::ok).take(3) {
         seen += 1;
-        if (2..=3).contains(&seen) && w.len() <= MAXIMUM_VERB_BYTES {
+        if seen >= 2 && w.len() <= MAXIMUM_VERB_BYTES {
             held[seen - 2][..w.len()].copy_from_slice(w);
             lens[seen - 2] = Some(w.len());
         }
-        Ok(())
-    });
+    }
     let verb = &held[0][..lens[0]?];
     let option = lens[1].map(|n| &held[1][..n]);
     verb_key(verb, option, out)

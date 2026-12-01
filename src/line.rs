@@ -124,13 +124,13 @@ pub struct Line<'a> {
     stages: [&'a [u8]; MAXIMUM_STAGES],
     nstages: usize,
     /// The name after `<`, if the line has one. It belongs to the first stage.
-    pub input: Option<&'a [u8]>,
+    pub(crate) input: Option<&'a [u8]>,
     /// The name after `>` or `>>`, if the line has one. It belongs to the last stage.
-    pub output: Option<&'a [u8]>,
+    pub(crate) output: Option<&'a [u8]>,
     /// The name after `2>` or `2>>`, if the line has one. Like [`output`](Line::output) it is
     /// written at the tail, and unlike it what it names belongs to the **line**: the shell mints one
     /// diagnostic endpoint and every declaring stage writes to it.
-    pub diagnostics: Option<&'a [u8]>,
+    pub(crate) diagnostics: Option<&'a [u8]>,
     /// Which of the two spellings named it. Private because it means nothing without
     /// [`output`](Line::output), and a caller that could set the two independently could describe a
     /// line nobody could type; read it through [`mode`](Line::mode).
@@ -140,6 +140,25 @@ pub struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
+    /// The name after `<`, if the line has one. It belongs to the first stage.
+    #[must_use]
+    pub const fn input(&self) -> Option<&'a [u8]> {
+        self.input
+    }
+
+    /// The name after `>` or `>>`, if the line has one. It belongs to the last stage.
+    #[must_use]
+    pub const fn output(&self) -> Option<&'a [u8]> {
+        self.output
+    }
+
+    /// The name after `2>` or `2>>`, if the line has one. It belongs to the line: the shell mints
+    /// one diagnostic endpoint and every declaring stage writes to it.
+    #[must_use]
+    pub const fn diagnostics(&self) -> Option<&'a [u8]> {
+        self.diagnostics
+    }
+
     /// The stages, in order, left to right.
     pub fn stages(&self) -> &[&'a [u8]] {
         &self.stages[..self.nstages]
@@ -255,18 +274,18 @@ fn is_diagnostic_operator(line: &[u8], i: usize, word_start: usize) -> bool {
 /// # use grant_plan::line::{split, Line, Mode};
 /// let l = split(b"date | wc").unwrap();
 /// assert_eq!(l.stages(), [&b"date"[..], b"wc"]);
-/// assert!(l.input.is_none() && l.output.is_none());
+/// assert!(l.input().is_none() && l.output().is_none());
 ///
 /// let l = split(b"date > report.txt").unwrap();
 /// assert_eq!(l.stages(), [&b"date"[..]]);
-/// assert_eq!(l.output, Some(&b"report.txt"[..]));
+/// assert_eq!(l.output(), Some(&b"report.txt"[..]));
 /// assert_eq!(l.mode(), Mode::Truncate);
 ///
 /// // `>>` names the same destination and only changes what happens to what is already in it.
 /// assert_eq!(split(b"date >> report.txt").unwrap().mode(), Mode::Append);
 ///
 /// // Whitespace around an operator is optional, as it is in every shell.
-/// assert_eq!(split(b"date>report.txt").unwrap().output, Some(&b"report.txt"[..]));
+/// assert_eq!(split(b"date>report.txt").unwrap().output(), Some(&b"report.txt"[..]));
 /// ```
 pub fn split(line: &[u8]) -> Result<Line<'_>, Refusal> {
     let mut stages = [&b""[..]; MAXIMUM_STAGES];
@@ -409,7 +428,7 @@ fn read_redirections<'a>(
         // part of what is designated rather than the end of it. That is the correctness gap this
         // shell had: a file with a space in its name could not be written to at all.
         let t = i;
-        i = word::token_end(line, i, &|b| b.is_ascii_whitespace() || is_operator(b));
+        i = word::token_end(line, i, |b| b.is_ascii_whitespace() || is_operator(b));
         if i == t {
             return Err(Refusal::NoRedirectTarget { offset: operator });
         }

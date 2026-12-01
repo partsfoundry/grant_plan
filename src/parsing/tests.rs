@@ -2,6 +2,7 @@
 
 use crate::test_support::{WITH_DIRECTORY, plan};
 use crate::*;
+extern crate std;
 
 /// Every listed builtin is one `parse` answers as a builtin, so a caller's catalog that keeps
 /// clear of [`BUILTINS`] never holds a name a line could not run.
@@ -45,31 +46,52 @@ fn empty_and_blank_lines_are_empty() {
 
 /// The tokenizer's edges, exactly. Trailing whitespace must scan to `len` and stop (one byte
 /// past is a fault) and must yield no token, empty or otherwise; a line with more tokens than
-/// the buffer drops the rest rather than writing past it.
+/// any buffer still yields every one of them.
 #[test]
-fn tokenize_stops_at_its_buffer_and_at_trailing_whitespace() {
-    let mut out = [&b""[..]; 8];
-    assert_eq!(tokenize(b"  a  bb  ", &mut out), [&b"a"[..], &b"bb"[..]]);
+fn tokens_stop_at_trailing_whitespace_and_lose_none() {
+    let tokens: std::vec::Vec<&[u8]> = Tokens::new(b"  a  bb  ").collect();
+    assert_eq!(tokens, [&b"a"[..], &b"bb"[..]]);
 
-    let mut two = [&b""[..]; 2];
-    assert_eq!(tokenize(b"a b c", &mut two), [&b"a"[..], &b"b"[..]]);
+    let line = b"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18";
+    assert_eq!(Tokens::new(line).count(), 18);
+    assert_eq!(Tokens::new(line).last(), Some(&b"18"[..]));
+    let mut done = Tokens::new(b"a");
+    assert_eq!(done.next(), Some(&b"a"[..]));
+    assert_eq!((done.next(), done.next()), (None, None));
+}
+
+/// A word iterator reads every token's quotes, says which word was quoted, and ends after the
+/// first word it cannot read.
+#[test]
+fn words_take_the_quotes_off_and_end_at_the_first_misread() {
+    let words: std::vec::Vec<(&[u8], bool)> = Words::new(b"cat 'a b' c")
+        .map(|w| w.map(|w| (w.text(), w.is_quoted())))
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(words, [(&b"cat"[..], false), (b"a b", true), (b"c", false)]);
+
+    let mut misread = Words::new(b"a 'b c");
+    assert_eq!(
+        misread.next().map(|w| w.map(|w| w.text())),
+        Some(Ok(&b"a"[..]))
+    );
+    assert_eq!(
+        misread.next(),
+        Some(Err(Refusal::UnclosedQuote { offset: 2 }))
+    );
+    assert_eq!(misread.next(), None);
 }
 
 /// **Whitespace inside quotes is not a separator**, which is what makes a name
 /// with a space in it a single token and therefore a single designation.
 #[test]
 fn a_quoted_span_is_one_token_however_many_spaces_are_in_it() {
-    let mut out = [&b""[..]; 8];
-    assert_eq!(
-        tokenize(b"wc \"my notes.txt\"", &mut out),
-        [&b"wc"[..], &b"\"my notes.txt\""[..]],
-    );
+    let tokens: std::vec::Vec<&[u8]> = Tokens::new(b"wc \"my notes.txt\"").collect();
+    assert_eq!(tokens, [&b"wc"[..], &b"\"my notes.txt\""[..]]);
     // The quotes stay on here: what a token *means* is `word::read`'s question, and keeping the
     // two apart is what lets one place refuse `a"b"` for every scanner.
-    assert_eq!(
-        tokenize(b"echo 'a  b' c", &mut out),
-        [&b"echo"[..], &b"'a  b'"[..], &b"c"[..]],
-    );
+    let tokens: std::vec::Vec<&[u8]> = Tokens::new(b"echo 'a  b' c").collect();
+    assert_eq!(tokens, [&b"echo"[..], &b"'a  b'"[..], &b"c"[..]]);
 }
 
 /// The parser takes the quotes off, and what is left is the designation.

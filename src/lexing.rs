@@ -44,7 +44,7 @@ pub fn is_valid_file_name(name: &[u8]) -> bool {
 /// [`parse`] takes them off, because whether the word is a builtin is a question about what it
 /// says rather than about how it was spelled.
 pub(crate) fn split_first_word(s: &[u8]) -> (&[u8], &[u8]) {
-    let mut i = word::token_end(s, 0, &|b| b.is_ascii_whitespace());
+    let mut i = word::token_end(s, 0, |b| b.is_ascii_whitespace());
     let word = &s[..i];
     while i < s.len() && s[i].is_ascii_whitespace() {
         i += 1;

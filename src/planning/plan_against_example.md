@@ -24,7 +24,7 @@ const REMOVE: Manifest = Manifest {
 #   console_input: false, startup: StartupContract::Native,
 };
 
-let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
+let holdings = ShellHoldings::with_directory();
 let CommandLine::Run(run) = parse(b"rm *.log") else { unreachable!() };
 let mut expander = Expander::new(b"*.log");
 for name in [&b"a.log"[..], b"b.log", b"keep.txt"] {

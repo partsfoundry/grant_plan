@@ -8,6 +8,7 @@ use crate::{Manifest, ParsedInvocation, line, navigation};
 /// A parsed command line. The shell dispatches on this; only [`CommandLine::Run`] carries a grant
 /// expression that must be planned against a manifest.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum CommandLine<'a> {
     /// An empty line. Reprompt.
     Empty,
@@ -130,6 +131,7 @@ pub enum CommandLine<'a> {
 /// token is which, it does not know what an RFC (Request for Comments) 3339 instant is. `None` is bare `touch`, which
 /// bumps `name`'s mtime to now with no assertion at all.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub struct TouchOperands<'a> {
     /// The `-t` operand's text, unparsed. `None` for bare `touch`.
     pub at: Option<&'a [u8]>,
@@ -151,6 +153,7 @@ pub const MAXIMUM_SHORT_OPTIONS: usize = 8;
 ///
 /// On a 64-bit target an `Endowment` is 4,344 bytes, with no heap behind it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Endowment {
     /// **The declared needs this endowment was planned against**: the manifest the caller passed,
     /// after any narrowing by the line's verb it did first. Everything below was decided from it,
@@ -211,6 +214,7 @@ pub struct Endowment {
 /// grant means and the child has no working directory to re-resolve against: the working
 /// directory stops at the process boundary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub struct FileGrant {
     /// **Which of the shell's trees `directory` is in**: always [`navigation::GrantSide::First`] for a
     /// shell holding one directory, and whichever tree the operand named for a shell holding two.
@@ -240,6 +244,7 @@ pub struct FileGrant {
 /// a name set is the one answer that neither exhausts slots nor over-grants. A literal operand
 /// is the set of one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub struct DirectoryGrant {
     /// **Which of the shell's trees `directory` is in**, for [`FileGrant::side`]'s reason.
     pub side: navigation::GrantSide,
@@ -337,9 +342,9 @@ pub mod rm_report {
 /// use grant_plan::navigation::PathRefusal;
 ///
 /// // A shell granted one directory, standing at its root.
-/// let mut holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
-/// holdings.working_directory = holdings.resolve(b"logs/2026")?;
-/// assert_eq!(holdings.working_directory.depth(), 2);
+/// let mut holdings = ShellHoldings::with_directory();
+/// holdings.set_working_directory(holdings.resolve(b"logs/2026")?);
+/// assert_eq!(holdings.working_directory().depth(), 2);
 /// // `..` is path arithmetic from where the shell stands, and stops at its root.
 /// assert_eq!(holdings.resolve(b"../..")?.depth(), 0);
 /// assert_eq!(holdings.resolve(b"../../.."), Err(PathRefusal::AtYourRoot));
@@ -348,20 +353,20 @@ pub mod rm_report {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub struct ShellHoldings {
     /// The shell holds a directory capability it can narrow into a per-file grant.
-    pub directory: bool,
+    pub(crate) directory: bool,
     /// **A second directory capability, mounted at a position in the first**. `None` for a one-grant shell, which
     /// resolves and prints exactly as it always has.
-    pub mounted: Option<MountedTree>,
+    pub(crate) mounted: Option<MountedTree>,
     /// **Where the shell stands, in the one tree it presents**: a path from its root, through a
     /// mount point when it stands in the second tree ([`ShellHoldings::serving_tree`] says which tree that
     /// is and where inside it). A working directory is a directory capability used as the default
     /// base for resolving names, so it belongs here beside the fact that there is one. Defaults to
     /// the root, which is also the only position a shell holding no directory can be in.
-    pub working_directory: navigation::DirectoryPath,
+    pub(crate) working_directory: navigation::DirectoryPath,
     /// **Names this shell has bound to a position it already reached some other way**
     /// (`bind`; [`navigation::Bindings`]'s own doc has the full design). A bound position is a path in the one tree, like [`ShellHoldings::working_directory`], so a bind can
     /// point through a mount point with nothing special to say about it.
-    pub binds: navigation::Bindings,
+    pub(crate) binds: navigation::Bindings,
 }
 
 /// **A second tree, and where it is mounted in the first**.
@@ -389,6 +394,68 @@ impl MountedTree {
 }
 
 impl ShellHoldings {
+    /// A shell that holds no directory, standing at the root, with nothing mounted or bound.
+    pub const fn new() -> Self {
+        ShellHoldings {
+            directory: false,
+            mounted: None,
+            working_directory: navigation::DirectoryPath::root(),
+            binds: navigation::Bindings::none(),
+        }
+    }
+
+    /// A shell granted one directory, standing at its root, with nothing mounted or bound.
+    pub const fn with_directory() -> Self {
+        ShellHoldings {
+            directory: true,
+            ..ShellHoldings::new()
+        }
+    }
+
+    /// Whether the shell holds a directory capability it can narrow into a per-file grant.
+    #[must_use]
+    pub const fn holds_directory(&self) -> bool {
+        self.directory
+    }
+
+    /// Record whether the shell holds a directory capability.
+    pub fn set_holds_directory(&mut self, holds: bool) {
+        self.directory = holds;
+    }
+
+    /// The second tree, and where it is mounted, or `None` for a one-grant shell.
+    #[must_use]
+    pub const fn mounted(&self) -> Option<MountedTree> {
+        self.mounted
+    }
+
+    /// Mount a second tree, or `None` to hold one tree only.
+    pub fn set_mounted(&mut self, mounted: Option<MountedTree>) {
+        self.mounted = mounted;
+    }
+
+    /// Where the shell stands: a path from its root in the one tree it presents.
+    #[must_use]
+    pub const fn working_directory(&self) -> navigation::DirectoryPath {
+        self.working_directory
+    }
+
+    /// Move the shell to `position`, a path in the one tree it presents.
+    pub fn set_working_directory(&mut self, position: navigation::DirectoryPath) {
+        self.working_directory = position;
+    }
+
+    /// The names this shell has bound.
+    #[must_use]
+    pub const fn binds(&self) -> &navigation::Bindings {
+        &self.binds
+    }
+
+    /// The names this shell has bound, to add or remove one.
+    pub fn binds_mut(&mut self) -> &mut navigation::Bindings {
+        &mut self.binds
+    }
+
     /// **Where `token` lands, without moving**: a path in the one tree this shell presents.
     /// [`ShellHoldings::serving_tree`] turns it into the tree that serves it and the position inside that
     /// tree.
@@ -477,13 +544,13 @@ impl ShellHoldings {
         if let Some(sd) = &self.mounted {
             let m = &sd.mount;
             if path.depth() >= m.depth()
-                && (0..m.depth()).all(|l| path.component(l) == m.component(l))
+                && path.components().zip(m.components()).all(|(p, q)| p == q)
             {
                 let mut inside = navigation::DirectoryPath::root();
-                for l in m.depth()..path.depth() {
+                for component in path.components().skip(m.depth()) {
                     // The components after the mount point are a part of a path that fits, so
                     // each descent fits too.
-                    let _ = inside.descend(path.component(l));
+                    let _ = inside.descend(component);
                 }
                 return (navigation::GrantSide::Second, inside);
             }
@@ -502,10 +569,10 @@ impl ShellHoldings {
         match (side, &self.mounted) {
             (navigation::GrantSide::Second, Some(sd)) => {
                 let mut path = sd.mount;
-                for l in 0..position.depth() {
+                for component in position.components() {
                     // A position in the second tree comes from `serving_tree`, which took it off a
                     // path through the mount point, so the two together fit as that path did.
-                    let _ = path.descend(position.component(l));
+                    let _ = path.descend(component);
                 }
                 path
             }
@@ -528,7 +595,7 @@ impl ShellHoldings {
         position: navigation::DirectoryPath,
     ) -> Result<(), navigation::BindRefusal> {
         if let Some(sd) = &self.mounted
-            && name == sd.mount.component(0)
+            && sd.mount.component(0) == Some(name)
         {
             return Err(navigation::BindRefusal::ReservedLabel);
         }

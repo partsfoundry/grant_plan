@@ -6,6 +6,7 @@
 
 /// What the shell should do this step of watching a foreground job for `^C`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum InterruptAction {
     /// Nothing this step.
     None,

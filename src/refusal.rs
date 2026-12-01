@@ -245,6 +245,7 @@ pub enum Refusal {
 /// The kind of capability a command designated but the shell cannot back. There is one kind; the
 /// enum exists so device and endpoint grants slot in without changing the refusal's shape.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum CapabilityKind {
     /// A file or directory, designated by naming it.
     File,

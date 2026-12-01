@@ -46,8 +46,8 @@ fn naming_something_to_remove_grants_the_directory_that_holds_it() {
     let g = plan(&r, WITH_DIRECTORY).unwrap().directory.unwrap();
     assert_eq!(g.names.only(), Some(&b"old.txt"[..]));
     assert_eq!(g.directory.depth(), 2);
-    assert_eq!(g.directory.component(0), b"logs");
-    assert_eq!(g.directory.component(1), b"2026");
+    assert_eq!(g.directory.component(0), Some(&b"logs"[..]));
+    assert_eq!(g.directory.component(1), Some(&b"2026"[..]));
 }
 
 /// **Typing `-r` is what hands over more**, and that is the property worth having a test for:
@@ -266,7 +266,7 @@ fn a_directory_grant_is_fixed_where_it_was_planned() {
     };
     let g = plan(&r, shell_holdings).unwrap().directory.unwrap();
     assert_eq!(g.directory.depth(), 1);
-    assert_eq!(g.directory.component(0), b"logs");
+    assert_eq!(g.directory.component(0), Some(&b"logs"[..]));
     shell_holdings.working_directory.ascend().unwrap();
     assert_eq!(g.directory.depth(), 1, "the grant followed the shell");
 }
@@ -476,8 +476,8 @@ fn a_pattern_is_resolved_where_the_shell_was_standing() {
     .directory
     .unwrap();
     assert_eq!(g.directory.depth(), 2);
-    assert_eq!(g.directory.component(0), b"logs");
-    assert_eq!(g.directory.component(1), b"2026");
+    assert_eq!(g.directory.component(0), Some(&b"logs"[..]));
+    assert_eq!(g.directory.component(1), Some(&b"2026"[..]));
     assert!(g.subtree, "-r still widens a set grant");
     shell_holdings.working_directory.ascend().unwrap();
     assert_eq!(g.directory.depth(), 2, "the grant followed the shell");

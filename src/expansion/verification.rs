@@ -170,7 +170,7 @@ fn push_long(mut set: NameSet, length: usize) {
 /// From a full first batch of every name, holding [`MAXIMUM_NAMES`] one-byte names from `a` up,
 /// that has or has not left a name out already, one more offer: a name between two held names,
 /// which goes in and pushes the largest out, or a name above every one, which is left out.
-/// [`Expander::finish_batch`] answers the smallest names offered, in ascending byte order, so every
+/// [`BatchExpander::finish`] answers the smallest names offered, in ascending byte order, so every
 /// name it leaves out, whether the one offered or one it held, sorts after its last, and it says
 /// there is more. So the next batch, which resumes after that last name, skips none.
 #[kani::proof]
@@ -191,11 +191,11 @@ fn a_batch_is_the_front_of_the_byte_order() {
 /// spells, each ending where `ends` says, and says there is more. Each expected batch is listed in
 /// ascending byte order, so matching it byte for byte checks the order too.
 fn offer_one(more: bool, name: &[u8], bytes: &[u8], ends: [u16; MAXIMUM_NAMES]) {
-    let mut expander = Expander::batch(b"*", Resume::Start);
+    let mut expander = BatchExpander::new(b"*", Resume::Start);
     expander.set = held_names(MAXIMUM_NAMES);
     expander.more = more;
     expander.offer(name, false);
-    let Ok(batch) = expander.finish_batch() else {
+    let Ok(batch) = expander.finish() else {
         panic!("a batch that holds names finishes");
     };
     let names = &batch.names;

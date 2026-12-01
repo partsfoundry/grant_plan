@@ -574,7 +574,7 @@ fn a_name_is_resolved_against_the_shells_position_at_grant_time() {
         .unwrap();
     assert_eq!(deeper.name.as_bytes(), b"report.txt");
     assert_eq!(deeper.directory.depth(), 2);
-    assert_eq!(deeper.directory.component(1), b"2026");
+    assert_eq!(deeper.directory.component(1), Some(&b"2026"[..]));
 
     // **And the grant does not follow the shell.** Moving afterwards cannot change what an
     // already-planned grant means, because the grant carries a value and not a pointer to

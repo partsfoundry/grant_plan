@@ -54,7 +54,7 @@ const COUNT: Manifest = Manifest {
 
 fn main() -> Result<(), Refusal> {
     // A shell that holds one directory to grant from, standing at its root.
-    let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
+    let holdings = ShellHoldings::with_directory();
 
     let CommandLine::Run(run) = parse(b"count -v notes.txt") else { unreachable!() };
     let plan = plan_against(&run, COUNT, &holdings, &Expansion::none())?;

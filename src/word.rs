@@ -35,7 +35,7 @@ pub enum Quote {
 
 /// **A cursor that says, byte by byte, whether what it is looking at is an operator or a letter.**
 ///
-/// Shared by three scanners that cannot share a tokenizer: [`crate::tokenize`] on whitespace,
+/// Shared by three scanners that cannot share a tokenizer: [`crate::Tokens`] on whitespace,
 /// [`crate::line::split`] on `>`, `<` and `|`, and the shell's sequence splitter on `;`, `&&` and
 /// `||`. What they share is "is this byte quoted", a two-bit state machine.
 ///
@@ -92,7 +92,7 @@ impl Cursor {
     /// Whether the cursor is inside a quoted span right now.
     ///
     /// A whitespace byte never changes this state, so a scanner skipping whitespace can consult
-    /// this instead of stepping, which is what [`crate::tokenize`] does.
+    /// this instead of stepping, which is what [`crate::Tokens`] does.
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.quote != Quote::Bare
@@ -107,10 +107,10 @@ impl Cursor {
 pub struct Word<'a> {
     /// The bytes the token designates: the span between the quotes, or the whole token when it had
     /// none. Always a slice of the line.
-    pub text: &'a [u8],
+    pub(crate) text: &'a [u8],
     /// Whether quotes were what made this word a word. A quoted word is never a pattern, whatever
     /// bytes are in it.
-    pub quoted: bool,
+    pub(crate) quoted: bool,
 }
 
 impl<'a> Word<'a> {
@@ -120,6 +120,20 @@ impl<'a> Word<'a> {
             text,
             quoted: false,
         }
+    }
+
+    /// The bytes the word designates: the span between the quotes, or the whole token when it had
+    /// none. Always a slice of the line.
+    #[must_use]
+    pub const fn text(&self) -> &'a [u8] {
+        self.text
+    }
+
+    /// Whether quotes were what made this word a word. A quoted word is never a pattern, whatever
+    /// bytes are in it.
+    #[must_use]
+    pub const fn is_quoted(&self) -> bool {
+        self.quoted
     }
 }
 
@@ -142,13 +156,13 @@ impl<'a> Word<'a> {
 /// use grant_plan::word::read;
 ///
 /// // The gap this closes: a name with a space in it.
-/// assert_eq!(read(b"\"my notes.txt\"").unwrap().text, b"my notes.txt");
+/// assert_eq!(read(b"\"my notes.txt\"").unwrap().text(), b"my notes.txt");
 /// // Quoted, so nothing will expand it.
-/// assert!(read(b"'*.txt'").unwrap().quoted);
+/// assert!(read(b"'*.txt'").unwrap().is_quoted());
 /// // Bare, so it is a pattern and designates a set.
-/// assert!(!read(b"*.txt").unwrap().quoted);
+/// assert!(!read(b"*.txt").unwrap().is_quoted());
 /// // The other quote is an ordinary byte inside a quoted word.
-/// assert_eq!(read(b"\"it's\"").unwrap().text, b"it's");
+/// assert_eq!(read(b"\"it's\"").unwrap().text(), b"it's");
 /// ```
 pub fn read(token: &[u8]) -> Result<Word<'_>, Refusal> {
     let Some(&first) = token.first() else {
@@ -177,15 +191,15 @@ pub fn read(token: &[u8]) -> Result<Word<'_>, Refusal> {
 /// **Read the token starting at `line[i]`, quotes included, and say where it ends.**
 ///
 /// Used where a scanner is already mid-line and cannot re-tokenize: a redirection's name
-/// ([`crate::line::split`]) and `echo`'s words. It stops at the first bare byte that `stop` says
-/// ends a token, which lets the redirection scanner stop at an operator and `echo`'s stop at
-/// whitespace only.
+/// ([`crate::line::split`]) and a builtin's first word. It stops at the first bare byte that
+/// `stop` says ends a token, which lets the redirection scanner stop at an operator and the
+/// first-word scanner stop at whitespace only.
 ///
 /// The returned index is one past the token. An unterminated quote runs to the end of the line and
 /// is [`Refusal::UnclosedQuote`] when [`read`] looks at it, so this function does not have to
 /// decide anything.
 #[must_use]
-pub fn token_end(line: &[u8], i: usize, stop: &dyn Fn(u8) -> bool) -> usize {
+pub(crate) fn token_end(line: &[u8], i: usize, stop: impl Fn(u8) -> bool) -> usize {
     let mut c = Cursor::new();
     let mut j = i;
     while j < line.len() {
@@ -278,11 +292,11 @@ mod tests {
     fn a_span_stops_at_a_bare_delimiter_and_not_at_a_quoted_one() {
         let line = b"date > 'my out.txt' extra";
         let at = 7;
-        let end = token_end(line, at, &|b| b.is_ascii_whitespace());
+        let end = token_end(line, at, |b| b.is_ascii_whitespace());
         assert_eq!(&line[at..end], b"'my out.txt'");
         // ... and the same scan on a bare word stops at the first space.
         let line = b"date > my out.txt";
-        let end = token_end(line, 7, &|b| b.is_ascii_whitespace());
+        let end = token_end(line, 7, |b| b.is_ascii_whitespace());
         assert_eq!(&line[7..end], b"my");
     }
 

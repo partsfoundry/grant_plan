@@ -4,8 +4,8 @@
 //! authority: the shell rebinds a directory capability it already holds. A name resolves once, at
 //! the prompt, into a value ([`crate::FileGrant`]), so a child has no cwd to inherit. `/` is the
 //! root of *your* namespace ([`Path::is_from_root`]), `..` stops at it ([`DirectoryPath::ascend`]), and `pwd`
-//! renders relative to it ([`DirectoryPath::render`]), so every shell has its own root. [`TwoRoots`] and
-//! [`Bindings`] compose a second root and named positions.
+//! renders relative to it ([`DirectoryPath::render`]), so every shell has its own root. [`Bindings`]
+//! names positions, and [`GrantSide`] says which of a shell's two trees a directory is in.
 
 /// The deepest a shell tracks below its own root.
 ///
@@ -237,6 +237,34 @@ pub struct DirectoryPath {
     depth: usize,
 }
 
+/// The components of a [`DirectoryPath`], in order. Made by
+/// [`DirectoryPath::components`].
+#[derive(Clone, Debug)]
+#[must_use = "an iterator does nothing until it is read"]
+pub struct Components<'a> {
+    path: &'a DirectoryPath,
+    front: usize,
+}
+
+impl<'a> Iterator for Components<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let component = self.path.component(self.front)?;
+        self.front += 1;
+        Some(component)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.path.depth - self.front;
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for Components<'_> {}
+
+impl core::iter::FusedIterator for Components<'_> {}
+
 /// Written as the path it means. The derived form is over 500 bytes of mostly zeroes, which turns any
 /// assertion failure that carries one (and [`crate::Endowment`] carries one) into something nobody
 /// will read.
@@ -247,9 +275,9 @@ impl core::fmt::Debug for DirectoryPath {
         }
         for level in 0..self.depth {
             f.write_str("/")?;
-            match core::str::from_utf8(self.component(level)) {
+            match core::str::from_utf8(self.component_unchecked(level)) {
                 Ok(s) => f.write_str(s)?,
-                Err(_) => write!(f, "{:?}", self.component(level))?,
+                Err(_) => write!(f, "{:?}", self.component_unchecked(level))?,
             }
         }
         Ok(())
@@ -359,16 +387,45 @@ impl DirectoryPath {
         Ok(())
     }
 
-    /// The component at `level` (0 is the first below the root).
-    pub fn component(&self, level: usize) -> &[u8] {
+    /// The component at `level` (0 is the first below the root), or `None` at or past the
+    /// path's [`depth`](DirectoryPath::depth), as [`slice::get`] answers an index past the end.
+    #[must_use]
+    pub fn component(&self, level: usize) -> Option<&[u8]> {
+        (level < self.depth).then(|| self.component_unchecked(level))
+    }
+
+    /// The component at `level`, which the caller has checked is below the depth.
+    fn component_unchecked(&self, level: usize) -> &[u8] {
         let start = self.start(level);
         &self.packed[start + 1..start + 1 + self.packed[start] as usize]
+    }
+
+    /// **The components, from the first below the root to the last**: nothing at the root.
+    ///
+    /// ```
+    /// use grant_plan::navigation::DirectoryPath;
+    ///
+    /// let mut logs = DirectoryPath::root();
+    /// logs.descend(b"logs")?;
+    /// logs.descend(b"2026")?;
+    /// assert!(logs.components().eq([&b"logs"[..], b"2026"]));
+    /// assert_eq!(logs.component(1), Some(&b"2026"[..]));
+    /// assert_eq!(logs.component(2), None);
+    /// # Ok::<(), grant_plan::navigation::PathRefusal>(())
+    /// ```
+    pub fn components(&self) -> Components<'_> {
+        Components {
+            path: self,
+            front: 0,
+        }
     }
 
     /// The last component, or `None` at the root. What `ls` prints as a heading and what a shell
     /// needs to name the directory it is standing in.
     pub fn last(&self) -> Option<&[u8]> {
-        self.depth.checked_sub(1).map(|l| self.component(l))
+        self.depth
+            .checked_sub(1)
+            .map(|l| self.component_unchecked(l))
     }
 
     /// Render as a path, **relative to this shell's root**: `/` at the root, `/a/b` below it. The
@@ -391,7 +448,7 @@ impl DirectoryPath {
         }
         for level in 0..self.depth {
             put(b'/', &mut n);
-            for &b in self.component(level) {
+            for &b in self.component_unchecked(level) {
                 put(b, &mut n);
             }
         }
@@ -444,80 +501,15 @@ impl DirectoryPath {
     }
 }
 
-/// **Two directory capabilities, composed under two labels.**
-///
-/// A label selects one grant's root by exact match on an absolute path's first component, and
-/// nothing later re-selects. Past the label a path resolves as a single [`DirectoryPath`] does, so `..` stops
-/// at that grant's own root and `/a/../b` is refused. It is not `bind`'s ordered union.
-pub struct TwoRoots<'a> {
-    label_a: &'a [u8],
-    label_b: &'a [u8],
-}
-
-/// Which of a [`TwoRoots`]' two grants an absolute path resolved into.
+/// **Which tree a directory is in**: the shell's own, or the one mounted beside it
+/// ([`crate::MountedTree`]). The planner answers it with every directory grant
+/// ([`crate::ShellHoldings`]), so the shell knows which capability to derive the grant from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum GrantSide {
-    /// The first grant, [`TwoRoots::new`]'s `label_a`.
+    /// The shell's own tree, the one its `/` names.
     First,
-    /// The second grant, [`TwoRoots::new`]'s `label_b`.
+    /// The mounted tree, reached through the first component of its path.
     Second,
-}
-
-impl<'a> TwoRoots<'a> {
-    /// Compose two labeled roots. The labels need not be distinct at this layer (a caller that
-    /// built two identical labels gets `First` back for both, which is a wiring bug for the caller to
-    /// have caught before this point, not a runtime refusal a request has to pay for).
-    pub const fn new(label_a: &'a [u8], label_b: &'a [u8]) -> Self {
-        TwoRoots { label_a, label_b }
-    }
-
-    /// Resolve one absolute token against this namespace: which grant it names, and where inside
-    /// that grant's own root it lands, or [`PathRefusal`] with the same reasons a single [`DirectoryPath`]
-    /// refuses.
-    ///
-    /// A relative token is [`PathRefusal::NotAName`]: two roots give no reason to prefer either. So is a
-    /// token whose first component names neither label, which covers `/` alone and a leading `..`.
-    pub fn resolve(&self, token: &[u8]) -> Result<(GrantSide, DirectoryPath), PathRefusal> {
-        let p = path(token)?;
-        if !p.is_from_root() {
-            return Err(PathRefusal::NotAName);
-        }
-        self.resolve_absolute(&p)
-    }
-
-    /// [`TwoRoots::resolve`]'s absolute-path half.
-    fn resolve_absolute(&self, p: &Path<'_>) -> Result<(GrantSide, DirectoryPath), PathRefusal> {
-        self.try_resolve_absolute(p)
-            .unwrap_or(Err(PathRefusal::NotAName))
-    }
-
-    /// [`TwoRoots::resolve_absolute`], with the "no label matched" case told apart from a real
-    /// refusal: `None` when the token's first component is not `Down` at all (a bare `/` or a
-    /// leading `..`) or names neither label, `Some` once a label committed. `ShellHoldings::steps_after_start`
-    /// (`crate::lib`) makes the same split for a two-grant shell, and falls through to the bind
-    /// table only when no label matched, never when a label matched and applying the rest failed.
-    fn try_resolve_absolute(
-        &self,
-        p: &Path<'_>,
-    ) -> Option<Result<(GrantSide, DirectoryPath), PathRefusal>> {
-        let (label, rest) = match p.steps().split_first() {
-            Some((Step::Down(name), rest)) => (*name, rest),
-            _ => return None,
-        };
-        let side = if label == self.label_a {
-            GrantSide::First
-        } else if label == self.label_b {
-            GrantSide::Second
-        } else {
-            return None;
-        };
-        let mut working_directory = DirectoryPath::root();
-        Some(
-            working_directory
-                .apply(rest)
-                .map(|_| (side, working_directory)),
-        )
-    }
 }
 
 /// How many names one [`Bindings`] can hold.
@@ -658,6 +650,30 @@ mod verification;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A component past the depth is `None`, where it was an empty slice or a panic.
+    #[test]
+    fn a_component_past_the_depth_is_none_even_on_a_full_path() {
+        let mut full = DirectoryPath::root();
+        for name in [b"a", b"b", b"c", b"d", b"e", b"f", b"g", b"h"] {
+            full.descend(name).unwrap();
+        }
+        assert_eq!(full.depth(), MAXIMUM_DEPTH);
+        assert_eq!(full.component(MAXIMUM_DEPTH - 1), Some(&b"h"[..]));
+        assert_eq!(full.component(MAXIMUM_DEPTH), None);
+        assert_eq!(full.components().len(), MAXIMUM_DEPTH);
+        let mut short = DirectoryPath::root();
+        short.descend(b"a").unwrap();
+        assert_eq!(short.component(1), None);
+        assert_eq!(DirectoryPath::root().components().next(), None);
+        let mut walked = full.components();
+        walked.next();
+        assert_eq!(
+            walked.size_hint(),
+            (MAXIMUM_DEPTH - 1, Some(MAXIMUM_DEPTH - 1))
+        );
+        assert_eq!(walked.last(), Some(&b"h"[..]));
+    }
 
     /// **A descent past the deepest level the shell tracks is refused**, however short the name,
     /// and a name that is not a component is refused at the root, however much room is left.
@@ -1028,7 +1044,7 @@ mod tests {
             working_directory, two,
             "a refused descent leaves the shell where it was"
         );
-        assert_eq!(working_directory.component(1), &longest[..]);
+        assert_eq!(working_directory.component(1), Some(&longest[..]));
 
         assert_eq!(working_directory.ascend(), Ok(()));
         assert!(working_directory.descend(b"short").is_ok());
@@ -1070,66 +1086,6 @@ mod tests {
         assert_eq!(&small[..n], b"/abc/");
         let mut none = [0u8; 0];
         assert_eq!(working_directory.render(&mut none), 0);
-    }
-
-    /// **`/a/x` and `/b/y` both resolve, to the grant their own label names**, checked as pure
-    /// logic before any capability exists.
-    #[test]
-    fn each_label_reaches_its_own_grant_and_only_its_own_grant() {
-        let roots = TwoRoots::new(b"a", b"b");
-
-        let (side, working_directory) = roots.resolve(b"/a/x").unwrap();
-        assert_eq!(side, GrantSide::First);
-        assert_eq!(working_directory.depth(), 1);
-        assert_eq!(working_directory.component(0), b"x");
-
-        let (side, working_directory) = roots.resolve(b"/b/y").unwrap();
-        assert_eq!(side, GrantSide::Second);
-        assert_eq!(working_directory.depth(), 1);
-        assert_eq!(working_directory.component(0), b"y");
-    }
-
-    /// **`/a/../b` is refused**, the roadmap block's own negative control: "proving neither
-    /// subtree can name the other's parent." It is refused for the same reason `..` at a single
-    /// grant's root is refused, `PathRefusal::AtYourRoot`, because selecting `a` leaves nothing above
-    /// `a`'s own root to pop, and `b` is never reached to be a question.
-    #[test]
-    fn dot_dot_cannot_cross_from_one_grant_into_the_other() {
-        let roots = TwoRoots::new(b"a", b"b");
-        assert_eq!(roots.resolve(b"/a/../b"), Err(PathRefusal::AtYourRoot));
-        // Symmetric, and however many `..`s a token carries, the whole token is refused rather
-        // than moving partway, by `DirectoryPath::apply`'s own all-or-nothing rule.
-        assert_eq!(roots.resolve(b"/b/../../a"), Err(PathRefusal::AtYourRoot));
-    }
-
-    /// A relative token has no root to pick a grant from, and there is no default grant to fall
-    /// back on: a two-root holder is not "standing" in either one.
-    #[test]
-    fn a_relative_token_has_no_grant_to_resolve_against() {
-        let roots = TwoRoots::new(b"a", b"b");
-        assert_eq!(roots.resolve(b"x"), Err(PathRefusal::NotAName));
-    }
-
-    /// A token whose first component names neither label is refused the same way, and so is the
-    /// bare root: nothing in a two-grant namespace answers "what is at the top of both".
-    #[test]
-    fn an_unknown_label_and_the_bare_root_are_both_refused() {
-        let roots = TwoRoots::new(b"a", b"b");
-        assert_eq!(roots.resolve(b"/c/x"), Err(PathRefusal::NotAName));
-        assert_eq!(roots.resolve(b"/"), Err(PathRefusal::NotAName));
-        assert_eq!(roots.resolve(b"/.."), Err(PathRefusal::NotAName));
-    }
-
-    /// `..` composes inside a grant exactly as it does for a single [`DirectoryPath`], because it is the
-    /// same [`DirectoryPath::apply`] running underneath: this is not a second implementation to keep in
-    /// step with the first.
-    #[test]
-    fn dot_dot_composes_inside_one_grant_the_same_as_a_single_root_does() {
-        let roots = TwoRoots::new(b"a", b"b");
-        let (side, working_directory) = roots.resolve(b"/a/x/../y").unwrap();
-        assert_eq!(side, GrantSide::First);
-        assert_eq!(working_directory.depth(), 1);
-        assert_eq!(working_directory.component(0), b"y");
     }
 
     // ---- `bind`: a value under a name ----

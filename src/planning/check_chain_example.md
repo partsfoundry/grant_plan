@@ -23,21 +23,18 @@ use grant_plan::{input_file_grant, output_file_grant, parse, plan_against_with_s
 #     activation_directory: false, console_input: false, startup: StartupContract::Native,
 # };
 
-let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
+let holdings = ShellHoldings::with_directory();
 let line = split(b"filter < in.txt > out.txt")?;
-let input = line.input.map(|name| input_file_grant(name, &holdings)).transpose()?;
-let output = line.output.map(|name| output_file_grant(name, &holdings)).transpose()?;
+let input = line.input().map(|name| input_file_grant(name, &holdings)).transpose()?;
+let output = line.output().map(|name| output_file_grant(name, &holdings)).transpose()?;
 let CommandLine::Run(run) = parse(line.stages()[0]) else { unreachable!() };
-let streams = Streams {
-    sink: line.stage_sink(0, output),
-    source: line.stage_source(0, input),
-    diagnostics: None,
-};
+let streams = Streams::new(line.stage_sink(0, output), line.stage_source(0, input));
 let plan = plan_against_with_streams(&run, FILTER, &holdings, &Expansion::none(), &streams)?;
 // The shell would feed the stage and wait on it at once, which one wait point cannot do.
 assert_eq!(check_chain(true, &[Some(plan)]), Err(Refusal::NoReaderStage));
 // With the output going to the terminal instead, nothing comes back to the shell.
-let to_terminal = Streams { sink: line.stage_sink(0, None), ..streams };
+let mut to_terminal = streams;
+to_terminal.set_sink(line.stage_sink(0, None));
 let plan = plan_against_with_streams(&run, FILTER, &holdings, &Expansion::none(), &to_terminal)?;
 assert_eq!(check_chain(true, &[Some(plan)]), Ok(()));
 # Ok::<(), Refusal>(())

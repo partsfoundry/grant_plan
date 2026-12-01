@@ -52,11 +52,11 @@ const COUNT: Manifest = Manifest {
 fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Refusal> {
     let split = line::split(text)?;
     let output = split
-        .output
+        .output()
         .map(|name| output_file_grant(name, &holdings))
         .transpose()?;
     let input = split
-        .input
+        .input()
         .map(|name| input_file_grant(name, &holdings))
         .transpose()?;
     let mut plans = Vec::new();
@@ -64,14 +64,10 @@ fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Ref
         let CommandLine::Run(run) = parse(stage) else {
             return Err(Refusal::NotAPipelineStage);
         };
-        if run.program != b"count" {
+        if run.program() != b"count" {
             return Err(Refusal::NoSuchProgram);
         }
-        let streams = Streams {
-            sink: split.stage_sink(i, output),
-            source: split.stage_source(i, input),
-            diagnostics: None,
-        };
+        let streams = Streams::new(split.stage_sink(i, output), split.stage_source(i, input));
         plans.push(plan_against_with_streams(
             &run,
             COUNT,
@@ -85,10 +81,7 @@ fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Ref
 
 fn main() {
     // A shell that holds a directory to grant from, standing at its root.
-    let holdings = ShellHoldings {
-        directory: true,
-        ..ShellHoldings::default()
-    };
+    let holdings = ShellHoldings::with_directory();
     let typed: Vec<String> = std::env::args().skip(1).collect();
     let lines: Vec<String> = if typed.is_empty() {
         vec![

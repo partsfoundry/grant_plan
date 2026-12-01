@@ -313,7 +313,7 @@ impl NameSet {
     }
 
     /// `(name, is_directory)` per name, in the order the directory yielded them, or in **byte order** for
-    /// a set [`Expander::batch`] selected.
+    /// a set [`BatchExpander`] selected.
     ///
     /// The two differ because a batch's last name is its successor's boundary, so batching needs a
     /// total order and one expansion needs none. Sorting the unbatched case too would be a change to
@@ -351,20 +351,84 @@ impl NameSet {
 /// ```
 #[derive(Debug)]
 pub struct Expander<'a> {
+    collector: Collector<'a>,
+}
+
+/// **One batch of an expansion too large to hand over at once**, resumed from a name.
+///
+/// The same membership decision as [`Expander`] and a different collection policy: instead of
+/// refusing the ninth match, this takes the smallest matches strictly after its [`Resume`] that fit
+/// [`MAXIMUM_NAMES`] and [`MAXIMUM_NAME_SET_BYTES`], and reports that the rest exist. Membership is
+/// decided once, in one private step both types share, so a batched line and an unbatched one
+/// cannot disagree about what a pattern designates. Each type has the one `finish` that suits it,
+/// so the compiler refuses the wrong pairing. The name is provisional.
+///
+/// # Examples
+///
+/// ```
+/// use grant_plan::expansion::{BatchExpander, Resume};
+///
+/// let mut first = BatchExpander::new(b"*", Resume::Start);
+/// for name in [&b"c"[..], b"a", b"b"] {
+///     first.offer(name, false);
+/// }
+/// let batch = first.finish()?;
+/// assert!(batch.names.iter().map(|(name, _)| name).eq([&b"a"[..], b"b", b"c"]));
+/// assert_eq!(batch.next_resume(), None);
+/// # Ok::<(), grant_plan::Refusal>(())
+/// ```
+///
+/// A batch finishes as a [`Batch`], never as a whole set:
+///
+/// ```compile_fail
+/// use grant_plan::expansion::{BatchExpander, NameSet, Resume};
+///
+/// let names: Result<NameSet, _> = BatchExpander::new(b"*", Resume::Start).finish();
+/// ```
+#[derive(Debug)]
+pub struct BatchExpander<'a> {
+    collector: Collector<'a>,
+    /// Where this batch resumes from.
+    resume: Resume,
+    /// A match beyond this batch was seen, which in a batch is a fact to report rather than a
+    /// refusal. Once it is, a match after the set's last name is left out too, so the batch stays
+    /// a prefix of the ordering ([`NameSet::keep_smallest`]).
+    more: bool,
+}
+
+/// The membership decision both expanders share, and what they collected.
+#[derive(Debug)]
+struct Collector<'a> {
     pattern: &'a [u8],
     set: NameSet,
     /// A matched name the set could not take. Kept as a refusal rather than dropped, because the
     /// two ways it happens are the two ways a grant could silently become a prefix of what the
     /// command matched.
     refused: Option<Refusal>,
-    /// Where this batch resumes from, or `None` for the unbatched expansion that refuses at the
-    /// bound. See [`Expander::batch`].
-    resume: Option<Resume>,
-    /// A match beyond this batch was seen. Only ever set in batching mode, where being over the
-    /// bound is a fact to report rather than a refusal. Once it is, a match after the set's last
-    /// name is left out too, so the batch stays a prefix of the ordering
-    /// ([`NameSet::keep_smallest`]).
-    more: bool,
+}
+
+impl<'a> Collector<'a> {
+    const fn new(pattern: &'a [u8]) -> Self {
+        Collector {
+            pattern,
+            set: NameSet::empty(),
+            refused: None,
+        }
+    }
+
+    /// Whether `name` is a new match the set may take. A match that cannot travel in a grant is
+    /// refused here, before either collection policy: a batch may not drop it either, which would
+    /// be the silent prefix this exists to refuse.
+    fn admits(&mut self, name: &[u8]) -> bool {
+        if !byte_glob::matches(self.pattern, name) || self.set.contains(name) {
+            return false;
+        }
+        if !crate::is_valid_file_name(name) {
+            self.refused.get_or_insert(Refusal::MatchNotNameable);
+            return false;
+        }
+        true
+    }
 }
 
 /// **Where a batch starts**: at the beginning, or immediately after the last name of the batch
@@ -394,6 +458,7 @@ pub enum Resume {
 /// it, and asks again from [`NameSet::last`] until a batch says there is nothing after it. Nobody
 /// ever holds the whole match, which is the point rather than an accident of the implementation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub struct Batch {
     /// The names of this batch, in byte order.
     pub names: NameSet,
@@ -403,33 +468,9 @@ pub struct Batch {
 
 impl<'a> Expander<'a> {
     /// Expand `pattern`, which is one component: it is matched against a name, never against a path.
-    pub fn new(pattern: &'a [u8]) -> Self {
+    pub const fn new(pattern: &'a [u8]) -> Self {
         Expander {
-            pattern,
-            set: NameSet::empty(),
-            refused: None,
-            resume: None,
-            more: false,
-        }
-    }
-
-    /// **One batch of an expansion, resumed from a name**.
-    ///
-    /// The same membership decision as [`Expander::new`] and a different collection policy: instead
-    /// of refusing the ninth match, this takes the smallest matches strictly after `resume` that fit
-    /// [`MAXIMUM_NAMES`] and [`MAXIMUM_NAME_SET_BYTES`], and reports that the rest exist. Membership is decided
-    /// once, in [`Expander::offer`], so a batched line and an unbatched one cannot disagree about
-    /// what a pattern designates.
-    ///
-    /// The policies differ on purpose: an unbatched line refuses a ninth match, and a batched line
-    /// exists for it.
-    pub fn batch(pattern: &'a [u8], resume: Resume) -> Self {
-        Expander {
-            pattern,
-            set: NameSet::empty(),
-            refused: None,
-            resume: Some(resume),
-            more: false,
+            collector: Collector::new(pattern),
         }
     }
 
@@ -446,36 +487,9 @@ impl<'a> Expander<'a> {
     /// because neither is a valid file name, and the line refuses with
     /// [`Refusal::MatchNotNameable`]. That refusal is how such a server shows up here.
     pub fn offer(&mut self, name: &[u8], is_directory: bool) {
-        if !byte_glob::matches(self.pattern, name) || self.set.contains(name) {
-            return;
-        }
-        if !crate::is_valid_file_name(name) {
-            // It matched and cannot travel in a grant, so refuse here, before either collector: a
-            // batch may not drop it either, which would be the silent prefix this exists to refuse.
-            self.refused.get_or_insert(Refusal::MatchNotNameable);
-            return;
-        }
-        let Some(resume) = self.resume else {
-            if self.set.try_push(name, is_directory).is_err() {
-                self.refused.get_or_insert(Refusal::TooManyNames);
-            }
-            return;
-        };
-        // A batch takes what is strictly after its watermark, so a name an earlier batch already
-        // designated is not offered to this one however the directory has been rearranged since.
-        if let Resume::After(w) = resume
-            && name <= w.as_bytes()
-        {
-            return;
-        }
-        // Once a match was left out, everything this batch has left out sorts after its last name,
-        // and so must every later match it leaves out, or the next batch, which resumes after that
-        // last name, would skip one. A match below the last name may still displace it.
-        if self.more && self.set.last().is_some_and(|last| name > last) {
-            return;
-        }
-        if !self.set.keep_smallest(name, is_directory) {
-            self.more = true;
+        let c = &mut self.collector;
+        if c.admits(name) && c.set.try_push(name, is_directory).is_err() {
+            c.refused.get_or_insert(Refusal::TooManyNames);
         }
     }
 
@@ -491,20 +505,52 @@ impl<'a> Expander<'a> {
     /// [`Refusal::NoMatch`] when nothing matched, and the refusal of a match the set could not take:
     /// [`Refusal::TooManyNames`] or [`Refusal::MatchNotNameable`].
     pub fn finish(self) -> Result<NameSet, Refusal> {
-        debug_assert!(
-            self.resume.is_none(),
-            "a batched expander finishes as a Batch"
-        );
-        if let Some(r) = self.refused {
+        let c = self.collector;
+        if let Some(r) = c.refused {
             return Err(r);
         }
-        if self.set.is_empty() {
+        if c.set.is_empty() {
             return Err(Refusal::NoMatch);
         }
-        Ok(self.set)
+        Ok(c.set)
+    }
+}
+
+impl<'a> BatchExpander<'a> {
+    /// One batch of `pattern`'s matches, the smallest strictly after `resume`.
+    pub const fn new(pattern: &'a [u8], resume: Resume) -> Self {
+        BatchExpander {
+            collector: Collector::new(pattern),
+            resume,
+            more: false,
+        }
     }
 
-    /// The batch, for an expander built by [`Expander::batch`].
+    /// Offer one directory entry, under the same membership rule as [`Expander::offer`].
+    pub fn offer(&mut self, name: &[u8], is_directory: bool) {
+        if !self.collector.admits(name) {
+            return;
+        }
+        // A batch takes what is strictly after its watermark, so a name an earlier batch already
+        // designated is not offered to this one however the directory has been rearranged since.
+        if let Resume::After(w) = self.resume
+            && name <= w.as_bytes()
+        {
+            return;
+        }
+        let set = &mut self.collector.set;
+        // Once a match was left out, everything this batch has left out sorts after its last name,
+        // and so must every later match it leaves out, or the next batch, which resumes after that
+        // last name, would skip one. A match below the last name may still displace it.
+        if self.more && set.last().is_some_and(|last| name > last) {
+            return;
+        }
+        if !set.keep_smallest(name, is_directory) {
+            self.more = true;
+        }
+    }
+
+    /// The batch, or the refusal to print.
     ///
     /// **An empty batch is not [`Refusal::NoMatch`] when it is a continuation.** The first batch of
     /// a sweep answers for the whole pattern, so a pattern matching nothing is refused there exactly
@@ -516,19 +562,16 @@ impl<'a> Expander<'a> {
     ///
     /// [`Refusal::NoMatch`] when the first batch of a sweep is empty, and
     /// [`Refusal::MatchNotNameable`] for a match that cannot travel in a grant.
-    pub fn finish_batch(self) -> Result<Batch, Refusal> {
-        debug_assert!(
-            self.resume.is_some(),
-            "an unbatched expander finishes as a set"
-        );
-        if let Some(r) = self.refused {
+    pub fn finish(self) -> Result<Batch, Refusal> {
+        let c = self.collector;
+        if let Some(r) = c.refused {
             return Err(r);
         }
-        if self.set.is_empty() && self.resume == Some(Resume::Start) {
+        if c.set.is_empty() && self.resume == Resume::Start {
             return Err(Refusal::NoMatch);
         }
         Ok(Batch {
-            names: self.set,
+            names: c.set,
             more: self.more,
         })
     }
@@ -845,14 +888,14 @@ mod tests {
     #[test]
     fn a_batch_built_by_displacement_equals_the_same_names_pushed() {
         let long = [b'z'; 200];
-        let mut batch = Expander::batch(b"*", Resume::Start);
+        let mut batch = BatchExpander::new(b"*", Resume::Start);
         batch.offer(&long, false);
         for name in [&b"b"[..], b"c", b"d", b"e", b"f", b"g", b"h"] {
             batch.offer(name, true);
         }
         // The ninth match sorts before the long name and displaces it.
         batch.offer(b"a", false);
-        let batch = batch.finish_batch().unwrap();
+        let batch = batch.finish().unwrap();
         let mut pushed = NameSet::empty();
         pushed.try_push(b"a", false).unwrap();
         for name in [&b"b"[..], b"c", b"d", b"e", b"f", b"g", b"h"] {
@@ -973,11 +1016,11 @@ mod tests {
 
     /// One batch over a listing, the way the shell's sweep drives it.
     fn batch(pattern: &[u8], resume: Resume, listing: &[(&[u8], bool)]) -> Result<Batch, Refusal> {
-        let mut e = Expander::batch(pattern, resume);
+        let mut e = BatchExpander::new(pattern, resume);
         for &(name, is_directory) in listing {
             e.offer(name, is_directory);
         }
-        e.finish_batch()
+        e.finish()
     }
 
     /// [`TWENTY`] as a listing.
@@ -1091,11 +1134,11 @@ mod tests {
         let mut seen = 0u32;
         let mut resume = Resume::Start;
         for _ in 0..8 {
-            let mut e = Expander::batch(b"b*.txt", resume);
+            let mut e = BatchExpander::new(b"b*.txt", resume);
             for name in live.iter().flatten() {
                 e.offer(name, false);
             }
-            let b = e.finish_batch().unwrap();
+            let b = e.finish().unwrap();
             for (name, _) in b.names.iter() {
                 let bit = side(name);
                 assert_eq!(

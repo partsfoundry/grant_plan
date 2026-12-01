@@ -292,8 +292,8 @@ fn a_quoting_refusal_points_into_the_callers_line() {
     };
     assert_eq!(r.misquoted, Some(Refusal::UnclosedQuote { offset: 7 }));
     assert_eq!(
-        crate::for_each_word(b"echo x y\"z\"", &mut |_| Ok(())),
-        Err(Refusal::PartlyQuoted { offset: 8 })
+        crate::Words::new(b"echo x y\"z\"").find_map(Result::err),
+        Some(Refusal::PartlyQuoted { offset: 8 })
     );
     assert_eq!(
         crate::line::split(b"wc < a'b"),
