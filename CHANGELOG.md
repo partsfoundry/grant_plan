@@ -12,6 +12,7 @@ sentence beside it.
 - Rebuilt the refusal message lookup so the compiler proves it covers every scoped-block refusal,
   with no unreachable arm. The messages are unchanged.
 - Pinned `byte_glob` to its `v0.1.0-pre.1` tag (0df4760).
+- A fuzz target, `grant_plan_line`, runs whole lines through splitting, parsing and planning.
 
 ## BUGS
 

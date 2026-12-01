@@ -1,0 +1,32 @@
+# The cargo-fuzz target, in a workspace of its own so that `cargo build` and `cargo test` at the
+# root never build it. It needs nightly: `cargo +nightly fuzz run grant_plan_line`.
+
+[package]
+name = "grant_plan-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.grant_plan]
+path = ".."
+
+# The manifest types the target plans against, at the revision the crate under test pins.
+[dependencies.grant_contract]
+version = "0.1.0"
+git = "https://github.com/partsfoundry/grant_contract"
+rev = "f84cd7e6ff2efccbaf18988c584ff9bb7b32e4e7"
+
+[[bin]]
+name = "grant_plan_line"
+path = "fuzz_targets/grant_plan_line.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
