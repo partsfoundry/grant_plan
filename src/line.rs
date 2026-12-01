@@ -502,19 +502,22 @@ fn check_redirect_patterns(line: &[u8], n: usize, r: &Redirects<'_>) -> Result<(
     // name, spelled with these bytes", so `> "*.txt"` designates exactly one destination and is the
     // only way to write to a file somebody managed to call `*.txt`. The check is about how many
     // things the token designates, and a quoted token designates one.
-    for (t, quoted) in [
-        (r.ins[0], r.in_q[0]),
-        (r.outs[n - 1], r.out_q[n - 1]),
-        (r.diags[n - 1], r.diag_q[n - 1]),
-    ] {
-        if let Some(t) = t
-            && !quoted
-            && byte_glob::has_magic(t)
-        {
-            return Err(Refusal::PatternInRedirect {
-                offset: offset_in(line, t),
-            });
-        }
+    //
+    // Three calls rather than a loop over the three, so the split proof needs no unwinding for it.
+    check_redirect_pattern(line, r.ins[0], r.in_q[0])?;
+    check_redirect_pattern(line, r.outs[n - 1], r.out_q[n - 1])?;
+    check_redirect_pattern(line, r.diags[n - 1], r.diag_q[n - 1])
+}
+
+/// Refuses one redirection's name, `t`, if it is a pattern and arrived unquoted.
+fn check_redirect_pattern(line: &[u8], t: Option<&[u8]>, quoted: bool) -> Result<(), Refusal> {
+    if let Some(t) = t
+        && !quoted
+        && byte_glob::has_magic(t)
+    {
+        return Err(Refusal::PatternInRedirect {
+            offset: offset_in(line, t),
+        });
     }
     Ok(())
 }

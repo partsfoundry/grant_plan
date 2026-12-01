@@ -10,7 +10,7 @@ use super::*;
 /// has between one and [`MAXIMUM_STAGES`] stages. A longer line costs more than the proof budget
 /// allows; the host tests cover those.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(3)]
 fn a_split_never_indexes_past_the_line() {
     let mut line = [0u8; 1];
     for b in &mut line {
