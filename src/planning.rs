@@ -6,10 +6,9 @@
 use crate::expansion::{Expansion, Name, NameSet};
 use crate::line::{Sink, Source};
 use crate::{
-    CapabilityKind, DirectoryGrant, DirectoryGrantDeclaration, Endowment, FileGrant,
+    CapabilityKind, DirectoryGrant, DirectoryGrantDeclaration, Endowment, Error, FileGrant,
     FileGrantDeclaration, InputDeclaration, Manifest, MemoryGrantDeclaration, ParsedInvocation,
-    ProgramArgumentDeclaration, Refusal, ShellHoldings, check_words, expansion, line, navigation,
-    parse_u64,
+    ProgramArgumentDeclaration, ShellHoldings, check_words, expansion, line, navigation, parse_u64,
 };
 
 /// **What the operators decided for this stage**: which capability its output slot gets and which
@@ -21,17 +20,62 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Streams {
     /// Where the program's standard output goes.
-    pub sink: Sink,
+    pub(crate) sink: Sink,
     /// Where the program's standard input comes from.
-    pub source: Source,
+    pub(crate) source: Source,
     /// **The file a `2>` named, and what it does to what is in it**, or `None` for a line with no
     /// `2>` on it. It is the *question* the line asked; [`Endowment::diagnostics`] is the answer,
     /// because whether there is a second stream at all is the manifest's to say.
-    pub diagnostics: Option<(FileGrant, line::Mode)>,
+    pub(crate) diagnostics: Option<(FileGrant, line::Mode)>,
+}
+
+/// The constructor and the accessors are provisional names.
+impl Streams {
+    /// A stage's two streams, with no `2>` on the line.
+    pub const fn new(sink: Sink, source: Source) -> Self {
+        Streams {
+            sink,
+            source,
+            diagnostics: None,
+        }
+    }
+
+    /// Where the program's standard output goes.
+    #[must_use]
+    pub const fn sink(&self) -> Sink {
+        self.sink
+    }
+
+    /// Send the program's standard output to `sink`.
+    pub fn set_sink(&mut self, sink: Sink) {
+        self.sink = sink;
+    }
+
+    /// Where the program's standard input comes from.
+    #[must_use]
+    pub const fn source(&self) -> Source {
+        self.source
+    }
+
+    /// Take the program's standard input from `source`.
+    pub fn set_source(&mut self, source: Source) {
+        self.source = source;
+    }
+
+    /// The file a `2>` named and what it does to what is in it, or `None`.
+    #[must_use]
+    pub const fn diagnostics(&self) -> Option<(FileGrant, line::Mode)> {
+        self.diagnostics
+    }
+
+    /// Record the file a `2>` named, or `None` for a line with none.
+    pub fn set_diagnostics(&mut self, diagnostics: Option<(FileGrant, line::Mode)>) {
+        self.diagnostics = diagnostics;
+    }
 }
 
 /// Check a parsed invocation against a program's manifest and produce the exact [`Endowment`] to
-/// grant, or the [`Refusal`] to print. The whole authority decision lives here: after this returns
+/// grant, or the [`Error`] to print. The whole authority decision lives here: after this returns
 /// `Ok`, the shell grants precisely what the `Endowment` names and the child can reach nothing
 /// else. The caller resolves the program and supplies its manifest; a composer passes a
 /// component's own. `expanded` is what the
@@ -41,11 +85,10 @@ pub struct Streams {
 /// **This is where the positional tokens acquire meaning**, in the order typed: the integer
 /// argument first if the manifest declares one, then the file. A token past the last declared slot
 /// is a refusal. Placement is by index, and the [`Expansion`] is keyed to it: a pattern with no
-/// expansion is [`Refusal::Unexpanded`], and a token with no magic never consults the expansion.
+/// expansion is [`Error::Unexpanded`], and a token with no magic never consults the expansion.
 ///
 /// The holdings, the expansion and the streams arrive by reference: each is a kilobyte or more on a
-/// `no_std` stack, and the size test in this crate pins them. Taking them by reference is
-/// provisional until the release review.
+/// `no_std` stack, and the size test in this crate pins them.
 ///
 /// # Errors
 ///
@@ -57,7 +100,7 @@ pub fn plan_against(
     m: Manifest,
     shell_holdings: &ShellHoldings,
     expanded: &Expansion,
-) -> Result<Endowment, Refusal> {
+) -> Result<Endowment, Error> {
     plan_against_with_streams(run, m, shell_holdings, expanded, &Streams::default())
 }
 
@@ -66,28 +109,28 @@ pub fn plan_against(
 ///
 /// # Errors
 ///
-/// The first [`Refusal`] the line meets, in this order:
+/// The first [`Error`] the line meets, in this order:
 ///
-/// - the quotes, as [`word::read`](crate::word::read) refuses them;
+/// - the quotes, as [`word::Word::read`](crate::word::Word::read) refuses them;
 /// - more tokens than [`MAXIMUM_POSITIONALS`](crate::MAXIMUM_POSITIONALS)
-///   ([`Refusal::Unexpected`]), and then an option the manifest does not declare
-///   ([`Refusal::NoSuchOption`]), for a program that does not hear words;
+///   ([`Error::Unexpected`]), and then an option the manifest does not declare
+///   ([`Error::NoSuchOption`]), for a program that does not hear words;
 /// - each slot the manifest declares, in turn: the integer argument or the words, the file, the
 ///   directory and the input operand, each with its own `Required`, `Forbidden` and naming
-///   refusals, and [`Refusal::NoSuchCapability`] when the shell holds nothing to grant from;
-/// - a token no slot takes: [`Refusal::ProgramArgumentForbidden`], [`Refusal::FileForbidden`] or
-///   [`Refusal::Unexpected`];
-/// - the memory grant: [`Refusal::MemoryGrantForbidden`], [`Refusal::MemoryGrantRequired`] or
-///   [`Refusal::MemoryGrantOutOfRange`];
-/// - the streams, as the operators asked for them: [`Refusal::NotAByteStream`],
-///   [`Refusal::NoDiagnosticStream`], [`Refusal::InputRequired`] and [`Refusal::InputForbidden`].
+///   refusals, and [`Error::NoSuchCapability`] when the shell holds nothing to grant from;
+/// - a token no slot takes: [`Error::ProgramArgumentForbidden`], [`Error::FileForbidden`] or
+///   [`Error::Unexpected`];
+/// - the memory grant: [`Error::MemoryGrantForbidden`], [`Error::MemoryGrantRequired`] or
+///   [`Error::MemoryGrantOutOfRange`];
+/// - the streams, as the operators asked for them: [`Error::NotAByteStream`],
+///   [`Error::NoDiagnosticStream`], [`Error::InputRequired`] and [`Error::InputForbidden`].
 pub fn plan_against_with_streams(
     run: &ParsedInvocation<'_>,
     m: Manifest,
     shell_holdings: &ShellHoldings,
     expanded: &Expansion,
     streams: &Streams,
-) -> Result<Endowment, Refusal> {
+) -> Result<Endowment, Error> {
     // **A line whose quotes do not make sense is answered before anything else**,
     // because every other refusal below is a sentence about a word, and this is the one that says
     // the words could not be read. Ordering it after "no such program" would name a program the
@@ -103,7 +146,7 @@ pub fn plan_against_with_streams(
     // one of its words, and the shell has no business refusing an option it never had to know.
     let words = m.program_argument.hears_words();
     if run.unexpected.is_some() && !words {
-        return Err(Refusal::Unexpected);
+        return Err(Error::Unexpected);
     }
 
     // The options, before any grant is placed: a letter this program does not declare is a refusal
@@ -195,8 +238,8 @@ pub fn plan_against_with_streams(
 }
 
 /// [`plan_against_with_streams`]'s options: each letter on the line as its bit in `m`'s short options, or
-/// [`Refusal::NoSuchOption`]. A program that hears words has none.
-fn plan_options(run: &ParsedInvocation<'_>, m: &Manifest, words: bool) -> Result<u64, Refusal> {
+/// [`Error::NoSuchOption`]. A program that hears words has none.
+fn plan_options(run: &ParsedInvocation<'_>, m: &Manifest, words: bool) -> Result<u64, Error> {
     let mut short_options = 0u64;
     for &letter in run.short_options().iter().filter(|_| !words) {
         let bit = m
@@ -204,7 +247,7 @@ fn plan_options(run: &ParsedInvocation<'_>, m: &Manifest, words: bool) -> Result
             .letters()
             .iter()
             .position(|&d| d == letter)
-            .ok_or(Refusal::NoSuchOption)?;
+            .ok_or(Error::NoSuchOption)?;
         short_options |= 1 << bit;
     }
     Ok(short_options)
@@ -216,13 +259,11 @@ fn plan_program_argument(
     m: &Manifest,
     position: &[&[u8]],
     next: &mut usize,
-) -> Result<u64, Refusal> {
+) -> Result<u64, Error> {
     let program_argument = match m.program_argument {
         ProgramArgumentDeclaration::Required => {
-            let first = position
-                .get(*next)
-                .ok_or(Refusal::ProgramArgumentRequired)?;
-            let v = parse_u64(first).ok_or(Refusal::ProgramArgumentRequired)?;
+            let first = position.get(*next).ok_or(Error::ProgramArgumentRequired)?;
+            let v = parse_u64(first).ok_or(Error::ProgramArgumentRequired)?;
             *next += 1;
             v
         }
@@ -245,27 +286,27 @@ fn plan_file(
     next: &mut usize,
     shell_holdings: &ShellHoldings,
     expanded: &Expansion,
-) -> Result<Option<FileGrant>, Refusal> {
+) -> Result<Option<FileGrant>, Error> {
     let file = match m.file {
         FileGrantDeclaration::Forbidden => None,
         FileGrantDeclaration::Required { writable } => {
-            let token = *position.get(*next).ok_or(Refusal::FileRequired)?;
+            let token = *position.get(*next).ok_or(Error::FileRequired)?;
             let at = *next;
             *next += 1;
             // What the shell holds decides whether the designation can be backed at all, and it
             // wins over the name's shape: "there is nothing I hold that could grant this" is a
             // bigger fact than "and that name is too long".
             if !shell_holdings.directory {
-                return Err(Refusal::NoSuchCapability(CapabilityKind::File));
+                return Err(Error::NoSuchCapability(CapabilityKind::File));
             }
             let (side, directory, names) = designate(token, at, shell_holdings, expanded)?;
             // One file, so a pattern that matched more than one has designated something this
             // program cannot be handed. The count is the designation; nothing was denied.
-            let name = names.only().ok_or(Refusal::AmbiguousFile)?;
+            let name = names.only().ok_or(Error::AmbiguousFile)?;
             Some(FileGrant {
                 side,
                 directory,
-                name: Name::new(name).ok_or(Refusal::FileNotNameable)?,
+                name: Name::new(name).ok_or(Error::FileNotNameable)?,
                 writable,
             })
         }
@@ -282,15 +323,15 @@ fn plan_directory_grant(
     next: &mut usize,
     shell_holdings: &ShellHoldings,
     expanded: &Expansion,
-) -> Result<Option<DirectoryGrant>, Refusal> {
+) -> Result<Option<DirectoryGrant>, Error> {
     let directory = match m.directory {
         DirectoryGrantDeclaration::Forbidden => None,
         DirectoryGrantDeclaration::Required { subtree_option } => {
-            let token = *position.get(*next).ok_or(Refusal::DirectoryRequired)?;
+            let token = *position.get(*next).ok_or(Error::DirectoryRequired)?;
             let at = *next;
             *next += 1;
             if !shell_holdings.directory {
-                return Err(Refusal::NoSuchCapability(CapabilityKind::File));
+                return Err(Error::NoSuchCapability(CapabilityKind::File));
             }
             let (side, directory, names) = designate(token, at, shell_holdings, expanded)?;
             // Typing the recursion option is what widens the capability from "take names out of
@@ -323,11 +364,11 @@ fn words_directory_grant(
     shell_holdings: &ShellHoldings,
     expanded: &Expansion,
     directory: Option<DirectoryGrant>,
-) -> Result<Option<DirectoryGrant>, Refusal> {
+) -> Result<Option<DirectoryGrant>, Error> {
     let directory = match (m.program_argument, expanded.designation()) {
         (ProgramArgumentDeclaration::Words(_), Some(d)) if !d.is_empty() => {
             if !shell_holdings.directory {
-                return Err(Refusal::NoSuchCapability(CapabilityKind::File));
+                return Err(Error::NoSuchCapability(CapabilityKind::File));
             }
             // The tree the shell stands in, and its position there: under a mount point that is
             // the second tree, from its own root, as every other grant records it.
@@ -357,7 +398,7 @@ fn plan_input_operand(
     next: &mut usize,
     shell_holdings: &ShellHoldings,
     expanded: &Expansion,
-) -> Result<(), Refusal> {
+) -> Result<(), Error> {
     if matches!(m.input, InputDeclaration::Required { .. })
         && matches!(streams.source, Source::None)
         && let Some(&token) = position.get(*next)
@@ -367,14 +408,14 @@ fn plan_input_operand(
         // What the shell holds decides whether the designation can be backed at all, and it wins
         // over the name's shape, exactly as it does for a file grant.
         if !shell_holdings.directory {
-            return Err(Refusal::NoSuchCapability(CapabilityKind::File));
+            return Err(Error::NoSuchCapability(CapabilityKind::File));
         }
         let (side, directory, names) = designate(token, at, shell_holdings, expanded)?;
-        let name = names.only().ok_or(Refusal::AmbiguousFile)?;
+        let name = names.only().ok_or(Error::AmbiguousFile)?;
         streams.source = Source::File(FileGrant {
             side,
             directory,
-            name: Name::new(name).ok_or(Refusal::FileNotNameable)?,
+            name: Name::new(name).ok_or(Error::FileNotNameable)?,
             // A reader reads. The direction is the manifest's here as everywhere else, and
             // `InputDeclaration` has only the one.
             writable: false,
@@ -384,16 +425,16 @@ fn plan_input_operand(
 }
 
 /// [`plan_against_with_streams`]'s memory grant: `--mem` checked against what `m` declares.
-fn plan_memory_grant(run: &ParsedInvocation<'_>, m: &Manifest) -> Result<u64, Refusal> {
+fn plan_memory_grant(run: &ParsedInvocation<'_>, m: &Manifest) -> Result<u64, Error> {
     let memory_pages = match (m.memory_grant, run.memory_grant) {
         (MemoryGrantDeclaration::Forbidden, None) => 0,
-        (MemoryGrantDeclaration::Forbidden, Some(_)) => return Err(Refusal::MemoryGrantForbidden),
+        (MemoryGrantDeclaration::Forbidden, Some(_)) => return Err(Error::MemoryGrantForbidden),
         (MemoryGrantDeclaration::Required { .. }, None) => {
-            return Err(Refusal::MemoryGrantRequired);
+            return Err(Error::MemoryGrantRequired);
         }
         (MemoryGrantDeclaration::Required { minimum, maximum }, Some(n)) => {
             if n < minimum || n > maximum {
-                return Err(Refusal::MemoryGrantOutOfRange { minimum, maximum });
+                return Err(Error::MemoryGrantOutOfRange { minimum, maximum });
             }
             n
         }
@@ -410,13 +451,10 @@ fn plan_memory_grant(run: &ParsedInvocation<'_>, m: &Manifest) -> Result<u64, Re
 ///
 /// # Errors
 ///
-/// [`Refusal::NoSuchCapability`] when the shell holds no directory, the refusal of a path
-/// that cannot be walked, and [`Refusal::FileNotNameable`] for a last component that is not a
+/// [`Error::NoSuchCapability`] when the shell holds no directory, the refusal of a path
+/// that cannot be walked, and [`Error::FileNotNameable`] for a last component that is not a
 /// file name.
-pub fn output_file_grant(
-    token: &[u8],
-    shell_holdings: &ShellHoldings,
-) -> Result<FileGrant, Refusal> {
+pub fn output_file_grant(token: &[u8], shell_holdings: &ShellHoldings) -> Result<FileGrant, Error> {
     redirection_file_grant(token, shell_holdings, true)
 }
 
@@ -426,10 +464,7 @@ pub fn output_file_grant(
 /// # Errors
 ///
 /// The refusals of [`output_file_grant`].
-pub fn input_file_grant(
-    token: &[u8],
-    shell_holdings: &ShellHoldings,
-) -> Result<FileGrant, Refusal> {
+pub fn input_file_grant(token: &[u8], shell_holdings: &ShellHoldings) -> Result<FileGrant, Error> {
     redirection_file_grant(token, shell_holdings, false)
 }
 
@@ -437,16 +472,16 @@ fn redirection_file_grant(
     token: &[u8],
     shell_holdings: &ShellHoldings,
     writable: bool,
-) -> Result<FileGrant, Refusal> {
+) -> Result<FileGrant, Error> {
     if !shell_holdings.directory {
-        return Err(Refusal::NoSuchCapability(CapabilityKind::File));
+        return Err(Error::NoSuchCapability(CapabilityKind::File));
     }
     let (side, directory, names) = designate(token, 0, shell_holdings, &Expansion::none())?;
-    let name = names.only().ok_or(Refusal::FileNotNameable)?;
+    let name = names.only().ok_or(Error::FileNotNameable)?;
     Ok(FileGrant {
         side,
         directory,
-        name: Name::new(name).ok_or(Refusal::FileNotNameable)?,
+        name: Name::new(name).ok_or(Error::FileNotNameable)?,
         writable,
     })
 }
@@ -456,24 +491,24 @@ fn redirection_file_grant(
 /// **Output**: a `Words` or `Silent` program has no bytes for `>` or `|` to substitute. **Input**:
 /// a program that reads a stream and is handed none would block forever, and one that reads nothing
 /// and is handed one would hold authority for no reason. A `2>` at a program declaring no second
-/// stream is [`Refusal::NoDiagnosticStream`]. Returns where the second stream goes: none, the shell's printing, or a file.
-fn check_streams(m: Manifest, streams: Streams) -> Result<line::Diagnostics, Refusal> {
+/// stream is [`Error::NoDiagnosticStream`]. Returns where the second stream goes: none, the shell's printing, or a file.
+fn check_streams(m: Manifest, streams: Streams) -> Result<line::Diagnostics, Error> {
     if !matches!(streams.sink, Sink::Report) && !m.output.is_byte_stream() {
-        return Err(Refusal::NotAByteStream);
+        return Err(Error::NotAByteStream);
     }
     // A declared second stream exists whether or not the line mentions it; `2>` only decides where
     // it goes. That is the whole shape of the decision: the separation is the program's declaration
     // and the operator is a destination for something already separate.
     let diagnostics = match (m.output.diagnostics_slot(), streams.diagnostics) {
         (None, None) => line::Diagnostics::None,
-        (None, Some(_)) => return Err(Refusal::NoDiagnosticStream),
+        (None, Some(_)) => return Err(Error::NoDiagnosticStream),
         (Some(_), None) => line::Diagnostics::Printed,
         (Some(_), Some((g, mode))) => line::Diagnostics::File(g, mode),
     };
     match (m.input, streams.source) {
-        (InputDeclaration::Required { .. }, Source::None) => Err(Refusal::InputRequired),
+        (InputDeclaration::Required { .. }, Source::None) => Err(Error::InputRequired),
         (InputDeclaration::Forbidden, Source::None) => Ok(diagnostics),
-        (InputDeclaration::Forbidden, _) => Err(Refusal::InputForbidden),
+        (InputDeclaration::Forbidden, _) => Err(Error::InputForbidden),
         (InputDeclaration::Required { .. }, _) => Ok(diagnostics),
     }
 }
@@ -488,11 +523,11 @@ fn check_streams(m: Manifest, streams: Streams) -> Result<line::Diagnostics, Ref
 ///
 /// # Errors
 ///
-/// [`Refusal::NoReaderStage`] when the shell feeds the head of a chain whose tail comes back to
+/// [`Error::NoReaderStage`] when the shell feeds the head of a chain whose tail comes back to
 /// it and no stage absorbs the stream first.
 ///
 #[doc = include_str!("planning/check_chain_example.md")]
-pub fn check_chain(shell_feeds_head: bool, plans: &[Option<Endowment>]) -> Result<(), Refusal> {
+pub fn check_chain(shell_feeds_head: bool, plans: &[Option<Endowment>]) -> Result<(), Error> {
     if !shell_feeds_head {
         return Ok(());
     }
@@ -511,7 +546,7 @@ pub fn check_chain(shell_feeds_head: bool, plans: &[Option<Endowment>]) -> Resul
         // trusts that `writes_while_reading` rides only on a byte-stream output and does not
         // re-check `e.manifest`'s output kind; no shipped manifest declares it.
         Some(e) if matches!(e.sink, Sink::Report) => Ok(()),
-        Some(_) => Err(Refusal::NoReaderStage),
+        Some(_) => Err(Error::NoReaderStage),
     }
 }
 
@@ -528,14 +563,14 @@ fn designate(
     at: usize,
     shell_holdings: &ShellHoldings,
     expanded: &Expansion,
-) -> Result<(navigation::GrantSide, navigation::DirectoryPath, NameSet), Refusal> {
+) -> Result<(navigation::GrantSide, navigation::DirectoryPath, NameSet), Error> {
     // Refuses a pattern anywhere but the last component before anything else looks at the token,
     // because `a*/b` is not a smaller question than `a*`, it is a different one.
     let magic = expansion::last_component_has_magic(token)?;
-    let parsed = navigation::path(token).map_err(nav_refusal)?;
+    let parsed = navigation::Path::parse(token).map_err(nav_refusal)?;
     let (lead, last) = parsed
         .split_last_component()
-        .ok_or(Refusal::FileNotNameable)?;
+        .ok_or(Error::FileNotNameable)?;
     // The lead resolves exactly as `cd` resolves it ([`ShellHoldings::steps_after_start`]), and
     // [`ShellHoldings::serving_tree`] says which tree serves it. The start and the apply are spelled out
     // rather than through `resolve_steps` because this runs on the shell's planning path on a few
@@ -548,9 +583,9 @@ fn designate(
     let names = if magic {
         // The pattern's whole meaning is the set, so a planner with no set has nothing to grant and
         // must not fall back on the pattern's own text.
-        let set = expanded.for_positional(at).ok_or(Refusal::Unexpanded)?;
+        let set = expanded.for_positional(at).ok_or(Error::Unexpanded)?;
         if set.is_empty() {
-            return Err(Refusal::NoMatch);
+            return Err(Error::NoMatch);
         }
         set
     } else {
@@ -558,7 +593,7 @@ fn designate(
         // caller cannot substitute a set for a literal and have the grant differ from the line.
         //
         // Its type bit reads as "not a directory" because nothing enumerated it. Only a set the shell expanded carries types it observed.
-        NameSet::one(last, false).ok_or(Refusal::FileNotNameable)?
+        NameSet::one(last, false).ok_or(Error::FileNotNameable)?
     };
     Ok((side, directory, names))
 }
@@ -567,8 +602,8 @@ fn designate(
 ///
 /// Every navigation refusal is a fact about the token's shape. A leading `/` roots in the holder's
 /// own namespace (`navigation::Path::is_from_root`), so no path is refused for being absolute.
-pub(crate) fn nav_refusal(cause: navigation::PathRefusal) -> Refusal {
-    Refusal::PathNotNameable(cause)
+pub(crate) fn nav_refusal(cause: navigation::PathError) -> Error {
+    Error::PathNotNameable(cause)
 }
 
 /// Which refusal to print for a token no declared slot can hold.
@@ -577,10 +612,10 @@ pub(crate) fn nav_refusal(cause: navigation::PathRefusal) -> Refusal {
 /// sentence reads closest to what the user meant. An integer at a program that takes no integer is
 /// "takes no argument"; a name at a program that takes no file is "takes no file"; anything else is
 /// the generic unexpected-argument line.
-fn unplaceable(tok: &[u8], m: Manifest) -> Refusal {
+fn unplaceable(tok: &[u8], m: Manifest) -> Error {
     let numeric = parse_u64(tok).is_some();
     if numeric && matches!(m.program_argument, ProgramArgumentDeclaration::Forbidden) {
-        Refusal::ProgramArgumentForbidden
+        Error::ProgramArgumentForbidden
     } else if !numeric
         && matches!(m.file, FileGrantDeclaration::Forbidden)
         && matches!(m.directory, DirectoryGrantDeclaration::Forbidden)
@@ -588,9 +623,9 @@ fn unplaceable(tok: &[u8], m: Manifest) -> Refusal {
         // Only when the program can be handed **neither** a file nor a directory does "takes no
         // file" read true. A second name at `rm` is a name it has nowhere to put, which is the
         // generic line: one operand is what a manifest granting one directory can express.
-        Refusal::FileForbidden
+        Error::FileForbidden
     } else {
-        Refusal::Unexpected
+        Error::Unexpected
     }
 }
 

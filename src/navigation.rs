@@ -4,14 +4,14 @@
 //! authority: the shell rebinds a directory capability it already holds. A name resolves once, at
 //! the prompt, into a value ([`crate::FileGrant`]), so a child has no cwd to inherit. `/` is the
 //! root of *your* namespace ([`Path::is_from_root`]), `..` stops at it ([`DirectoryPath::ascend`]), and `pwd`
-//! renders relative to it ([`DirectoryPath::render`]), so every shell has its own root. [`TwoRoots`] and
-//! [`Bindings`] compose a second root and named positions.
+//! renders relative to it ([`DirectoryPath::render`]), so every shell has its own root. [`Bindings`]
+//! names positions, and [`GrantSide`] says which of a shell's two trees a directory is in.
 
 /// The deepest a shell tracks below its own root.
 ///
 /// A bound rather than a policy: the shell keeps one directory capability per level so `..` can pop
 /// one, and it has no allocator, so the stack is an array. Eight is far past any tree a demonstrator
-/// walks by hand, and going deeper is [`PathRefusal::TooDeep`] rather than a silently truncated path.
+/// walks by hand, and going deeper is [`PathError::TooDeep`] rather than a silently truncated path.
 pub const MAXIMUM_DEPTH: usize = 8;
 
 /// The longest single component a path may have, which is [`crate::MAXIMUM_FILE_NAME_BYTES`]: the last
@@ -23,7 +23,7 @@ pub const MAXIMUM_NAME_BYTES: usize = crate::MAXIMUM_FILE_NAME_BYTES;
 
 /// **The bytes a [`DirectoryPath`] packs its components into**: each component as a length byte and
 /// its bytes, one after another, as `nameset` packs a set. Two components of [`MAXIMUM_NAME_BYTES`]
-/// fit, or eight of 63. A descent past it is [`PathRefusal::PathTooLong`], never a truncation.
+/// fit, or eight of 63. A descent past it is [`PathError::PathTooLong`], never a truncation.
 ///
 /// A bound internal to the shell, beside [`MAXIMUM_DEPTH`]: no wire carries a whole path. It is
 /// what keeps a [`DirectoryPath`] near half a kibibyte, and the shell carries one by value in every
@@ -48,10 +48,10 @@ const _: () = assert!(2 * (1 + MAXIMUM_NAME_BYTES) <= MAXIMUM_PATH_BYTES);
 pub const MAXIMUM_RENDERED_PATH_BYTES: usize = MAXIMUM_PATH_BYTES;
 
 /// Why a token cannot be navigated. Each is a fact about the *name*, never about a permission,
-/// which is the distinction the whole model rests on.
+/// which is the distinction the whole model rests on. The name is provisional.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
-pub enum PathRefusal {
+pub enum PathError {
     /// A component that is not a name: empty, longer than [`MAXIMUM_NAME_BYTES`], or carrying a byte a
     /// name cannot carry.
     NotAName,
@@ -69,29 +69,29 @@ pub enum PathRefusal {
     AtYourRoot,
 }
 
-impl PathRefusal {
-    /// The line the shell prints. In the capability model's voice, like [`crate::Refusal::message`]:
+impl PathError {
+    /// The line the shell prints. In the capability model's voice, like [`crate::Error::message`]:
     /// each says what *is*, never what was denied.
     pub fn message(self) -> &'static str {
         match self {
-            PathRefusal::NotAName => "that is not a name: one component, at most 252 bytes",
-            PathRefusal::TooDeep => "too deep: this shell tracks at most 8 levels below its root",
-            PathRefusal::PathTooLong => {
+            PathError::NotAName => "that is not a name: one component, at most 252 bytes",
+            PathError::TooDeep => "too deep: this shell tracks at most 8 levels below its root",
+            PathError::PathTooLong => {
                 "too long: this shell tracks at most 512 bytes of path below its root"
             }
-            PathRefusal::AtYourRoot => "you are at your root; there is nothing above it to name",
+            PathError::AtYourRoot => "you are at your root; there is nothing above it to name",
         }
     }
 }
 
-/// Prints [`PathRefusal::message`].
-impl core::fmt::Display for PathRefusal {
+/// Prints [`PathError::message`].
+impl core::fmt::Display for PathError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.message())
     }
 }
 
-impl core::error::Error for PathRefusal {}
+impl core::error::Error for PathError {}
 
 /// One step of a parsed path. `.` produces no step at all, and `..` produces [`Step::Up`], which the
 /// shell executes by popping a capability rather than by sending a name.
@@ -119,6 +119,57 @@ pub struct Path<'a> {
 }
 
 impl<'a> Path<'a> {
+    /// Parse a token into a [`Path`], with no input or output and no capability consulted.
+    ///
+    /// Empty components are skipped, so `a//b` and `deeper/` mean what they do everywhere else; that is
+    /// Unix's behavior and there is no divergence to earn. A leading `/` sets [`Path::is_from_root`],
+    /// which is the biggest fact about the token and the only one the steps themselves cannot carry:
+    /// `/a` and `a` parse to the same single step and mean different places.
+    ///
+    /// # Errors
+    ///
+    /// [`PathError::NotAName`] for an empty token or a component that is not a name, and
+    /// [`PathError::TooDeep`] for more components than [`MAXIMUM_DEPTH`].
+    pub fn parse(token: &'a [u8]) -> Result<Self, PathError> {
+        let from_root = token.first() == Some(&b'/');
+        if token.is_empty() {
+            return Err(PathError::NotAName);
+        }
+        let mut steps = [Step::Up; MAXIMUM_DEPTH];
+        let mut n = 0;
+        for part in token.split(|&b| b == b'/') {
+            if part.is_empty() || part == b"." {
+                continue;
+            }
+            if n == MAXIMUM_DEPTH {
+                return Err(PathError::TooDeep);
+            }
+            steps[n] = if part == b".." {
+                Step::Up
+            } else {
+                if !is_valid_component(part) {
+                    return Err(PathError::NotAName);
+                }
+                Step::Down(part)
+            };
+            n += 1;
+        }
+        if n == 0 && !from_root {
+            // `.` on its own: it names the place you already are, which no verb here needs and no verb
+            // here can act on. Refusing it beats acting on a name the user did not type.
+            //
+            // **`/` on its own is not that case**, which is why the two are told apart here. It names
+            // your root, which is a place you can go and a place you can list, and it is the one thing
+            // `pwd` prints that a user would otherwise be unable to type back.
+            return Err(PathError::NotAName);
+        }
+        Ok(Path {
+            steps,
+            n,
+            from_root,
+        })
+    }
+
     /// The steps, in order.
     pub fn steps(&self) -> &[Step<'a>] {
         &self.steps[..self.n]
@@ -148,57 +199,6 @@ impl<'a> Path<'a> {
     }
 }
 
-/// Parse a token into a [`Path`], with no input or output and no capability consulted.
-///
-/// Empty components are skipped, so `a//b` and `deeper/` mean what they do everywhere else; that is
-/// Unix's behavior and there is no divergence to earn. A leading `/` sets [`Path::is_from_root`],
-/// which is the biggest fact about the token and the only one the steps themselves cannot carry:
-/// `/a` and `a` parse to the same single step and mean different places.
-///
-/// # Errors
-///
-/// [`PathRefusal::NotAName`] for an empty token or a component that is not a name, and
-/// [`PathRefusal::TooDeep`] for more components than [`MAXIMUM_DEPTH`].
-pub fn path(token: &[u8]) -> Result<Path<'_>, PathRefusal> {
-    let from_root = token.first() == Some(&b'/');
-    if token.is_empty() {
-        return Err(PathRefusal::NotAName);
-    }
-    let mut steps = [Step::Up; MAXIMUM_DEPTH];
-    let mut n = 0;
-    for part in token.split(|&b| b == b'/') {
-        if part.is_empty() || part == b"." {
-            continue;
-        }
-        if n == MAXIMUM_DEPTH {
-            return Err(PathRefusal::TooDeep);
-        }
-        steps[n] = if part == b".." {
-            Step::Up
-        } else {
-            if !is_valid_component(part) {
-                return Err(PathRefusal::NotAName);
-            }
-            Step::Down(part)
-        };
-        n += 1;
-    }
-    if n == 0 && !from_root {
-        // `.` on its own: it names the place you already are, which no verb here needs and no verb
-        // here can act on. Refusing it beats acting on a name the user did not type.
-        //
-        // **`/` on its own is not that case**, which is why the two are told apart here. It names
-        // your root, which is a place you can go and a place you can list, and it is the one thing
-        // `pwd` prints that a user would otherwise be unable to type back.
-        return Err(PathRefusal::NotAName);
-    }
-    Ok(Path {
-        steps,
-        n,
-        from_root,
-    })
-}
-
 /// Whether one component can be a name at all: [`crate::is_valid_file_name`], the crate's one
 /// rule for a name, so a path's components and a granted name never disagree.
 #[must_use]
@@ -216,17 +216,17 @@ pub fn is_valid_component(part: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// use grant_plan::navigation::{DirectoryPath, PathRefusal, path};
+/// use grant_plan::navigation::{DirectoryPath, Path, PathError};
 ///
-/// let here = DirectoryPath::root().resolve(&path(b"src/bin")?)?;
+/// let here = DirectoryPath::root().resolve(&Path::parse(b"src/bin")?)?;
 /// let mut buffer = [0; grant_plan::navigation::MAXIMUM_RENDERED_PATH_BYTES];
 /// let length = here.render(&mut buffer);
 /// assert_eq!(&buffer[..length], b"/src/bin");
 /// // A walk is all or nothing: `..` past the root refuses and leaves the position as it was.
 /// let mut walked = here;
-/// assert_eq!(walked.apply(path(b"../../..")?.steps()), Err(PathRefusal::AtYourRoot));
+/// assert_eq!(walked.apply(Path::parse(b"../../..")?.steps()), Err(PathError::AtYourRoot));
 /// assert_eq!(walked, here);
-/// # Ok::<(), PathRefusal>(())
+/// # Ok::<(), PathError>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DirectoryPath {
@@ -236,6 +236,34 @@ pub struct DirectoryPath {
     used: usize,
     depth: usize,
 }
+
+/// The components of a [`DirectoryPath`], in order. Made by
+/// [`DirectoryPath::components`]. The name is provisional.
+#[derive(Clone, Debug)]
+#[must_use = "an iterator does nothing until it is read"]
+pub struct Components<'a> {
+    path: &'a DirectoryPath,
+    front: usize,
+}
+
+impl<'a> Iterator for Components<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let component = self.path.component(self.front)?;
+        self.front += 1;
+        Some(component)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.path.depth - self.front;
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for Components<'_> {}
+
+impl core::iter::FusedIterator for Components<'_> {}
 
 /// Written as the path it means. The derived form is over 500 bytes of mostly zeroes, which turns any
 /// assertion failure that carries one (and [`crate::Endowment`] carries one) into something nobody
@@ -247,9 +275,9 @@ impl core::fmt::Debug for DirectoryPath {
         }
         for level in 0..self.depth {
             f.write_str("/")?;
-            match core::str::from_utf8(self.component(level)) {
+            match core::str::from_utf8(self.component_unchecked(level)) {
                 Ok(s) => f.write_str(s)?,
-                Err(_) => write!(f, "{:?}", self.component(level))?,
+                Err(_) => write!(f, "{:?}", self.component_unchecked(level))?,
             }
         }
         Ok(())
@@ -289,32 +317,32 @@ impl DirectoryPath {
     ///
     /// # Errors
     ///
-    /// - [`PathRefusal::NotAName`] when `name` is not a component ([`is_valid_component`]).
-    /// - [`PathRefusal::TooDeep`] when the path is already [`MAXIMUM_DEPTH`] deep.
-    /// - [`PathRefusal::PathTooLong`] when the path would grow past [`MAXIMUM_PATH_BYTES`].
+    /// - [`PathError::NotAName`] when `name` is not a component ([`is_valid_component`]).
+    /// - [`PathError::TooDeep`] when the path is already [`MAXIMUM_DEPTH`] deep.
+    /// - [`PathError::PathTooLong`] when the path would grow past [`MAXIMUM_PATH_BYTES`].
     ///
     /// # Examples
     ///
     /// ```
-    /// use grant_plan::navigation::{DirectoryPath, PathRefusal};
+    /// use grant_plan::navigation::{DirectoryPath, PathError};
     ///
     /// let mut path = DirectoryPath::root();
     /// path.descend(b"logs")?;
     /// assert_eq!(path.last(), Some(&b"logs"[..]));
     /// // A component is one name, so a slash in it is refused and the path stays put.
-    /// assert_eq!(path.descend(b"a/b"), Err(PathRefusal::NotAName));
+    /// assert_eq!(path.descend(b"a/b"), Err(PathError::NotAName));
     /// assert_eq!(path.depth(), 1);
-    /// # Ok::<(), PathRefusal>(())
+    /// # Ok::<(), PathError>(())
     /// ```
-    pub fn descend(&mut self, name: &[u8]) -> Result<(), PathRefusal> {
+    pub fn descend(&mut self, name: &[u8]) -> Result<(), PathError> {
         if !is_valid_component(name) {
-            return Err(PathRefusal::NotAName);
+            return Err(PathError::NotAName);
         }
         if self.depth == MAXIMUM_DEPTH {
-            return Err(PathRefusal::TooDeep);
+            return Err(PathError::TooDeep);
         }
         if !self.has_room_for(name) {
-            return Err(PathRefusal::PathTooLong);
+            return Err(PathError::PathTooLong);
         }
         self.packed[self.used] = name.len() as u8;
         self.packed[self.used + 1..self.used + 1 + name.len()].copy_from_slice(name);
@@ -347,10 +375,10 @@ impl DirectoryPath {
     ///
     /// # Errors
     ///
-    /// [`PathRefusal::AtYourRoot`] at the root.
-    pub fn ascend(&mut self) -> Result<(), PathRefusal> {
+    /// [`PathError::AtYourRoot`] at the root.
+    pub fn ascend(&mut self) -> Result<(), PathError> {
         if self.depth == 0 {
-            return Err(PathRefusal::AtYourRoot);
+            return Err(PathError::AtYourRoot);
         }
         self.depth -= 1;
         let start = self.start(self.depth);
@@ -359,16 +387,45 @@ impl DirectoryPath {
         Ok(())
     }
 
-    /// The component at `level` (0 is the first below the root).
-    pub fn component(&self, level: usize) -> &[u8] {
+    /// The component at `level` (0 is the first below the root), or `None` at or past the
+    /// path's [`depth`](DirectoryPath::depth), as [`slice::get`] answers an index past the end.
+    #[must_use]
+    pub fn component(&self, level: usize) -> Option<&[u8]> {
+        (level < self.depth).then(|| self.component_unchecked(level))
+    }
+
+    /// The component at `level`, which the caller has checked is below the depth.
+    fn component_unchecked(&self, level: usize) -> &[u8] {
         let start = self.start(level);
         &self.packed[start + 1..start + 1 + self.packed[start] as usize]
+    }
+
+    /// **The components, from the first below the root to the last**: nothing at the root.
+    ///
+    /// ```
+    /// use grant_plan::navigation::DirectoryPath;
+    ///
+    /// let mut logs = DirectoryPath::root();
+    /// logs.descend(b"logs")?;
+    /// logs.descend(b"2026")?;
+    /// assert!(logs.components().eq([&b"logs"[..], b"2026"]));
+    /// assert_eq!(logs.component(1), Some(&b"2026"[..]));
+    /// assert_eq!(logs.component(2), None);
+    /// # Ok::<(), grant_plan::navigation::PathError>(())
+    /// ```
+    pub fn components(&self) -> Components<'_> {
+        Components {
+            path: self,
+            front: 0,
+        }
     }
 
     /// The last component, or `None` at the root. What `ls` prints as a heading and what a shell
     /// needs to name the directory it is standing in.
     pub fn last(&self) -> Option<&[u8]> {
-        self.depth.checked_sub(1).map(|l| self.component(l))
+        self.depth
+            .checked_sub(1)
+            .map(|l| self.component_unchecked(l))
     }
 
     /// Render as a path, **relative to this shell's root**: `/` at the root, `/a/b` below it. The
@@ -391,14 +448,14 @@ impl DirectoryPath {
         }
         for level in 0..self.depth {
             put(b'/', &mut n);
-            for &b in self.component(level) {
+            for &b in self.component_unchecked(level) {
                 put(b, &mut n);
             }
         }
         n
     }
 
-    /// Apply a sequence of steps, as [`path`] parsed them, **without sending anything**: this is the
+    /// Apply a sequence of steps, as [`Path::parse`] parsed them, **without sending anything**: this is the
     /// planning half, used to resolve a name at grant time. The shell's `cd` walks the same steps
     /// against real capabilities and keeps this in step with them.
     ///
@@ -409,9 +466,9 @@ impl DirectoryPath {
     ///
     /// # Errors
     ///
-    /// The first refusal a step meets: [`PathRefusal::AtYourRoot`] for `..` at the root, or what
+    /// The first refusal a step meets: [`PathError::AtYourRoot`] for `..` at the root, or what
     /// [`DirectoryPath::descend`] refuses for a name. The position stays where it was.
-    pub fn apply(&mut self, steps: &[Step<'_>]) -> Result<(), PathRefusal> {
+    pub fn apply(&mut self, steps: &[Step<'_>]) -> Result<(), PathError> {
         let mut next = *self;
         for step in steps {
             match step {
@@ -433,7 +490,7 @@ impl DirectoryPath {
     /// # Errors
     ///
     /// The refusals of [`DirectoryPath::apply`], for the token's steps.
-    pub fn resolve(&self, p: &Path<'_>) -> Result<DirectoryPath, PathRefusal> {
+    pub fn resolve(&self, p: &Path<'_>) -> Result<DirectoryPath, PathError> {
         let mut next = if p.is_from_root() {
             DirectoryPath::root()
         } else {
@@ -444,80 +501,16 @@ impl DirectoryPath {
     }
 }
 
-/// **Two directory capabilities, composed under two labels.**
-///
-/// A label selects one grant's root by exact match on an absolute path's first component, and
-/// nothing later re-selects. Past the label a path resolves as a single [`DirectoryPath`] does, so `..` stops
-/// at that grant's own root and `/a/../b` is refused. It is not `bind`'s ordered union.
-pub struct TwoRoots<'a> {
-    label_a: &'a [u8],
-    label_b: &'a [u8],
-}
-
-/// Which of a [`TwoRoots`]' two grants an absolute path resolved into.
+/// **Which tree a directory is in**: the shell's own, or the one mounted beside it
+/// ([`crate::MountedTree`]). The planner answers it with every directory grant
+/// ([`crate::ShellHoldings`]), so the shell knows which capability to derive the grant from.
+/// The variant names are provisional.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum GrantSide {
-    /// The first grant, [`TwoRoots::new`]'s `label_a`.
-    First,
-    /// The second grant, [`TwoRoots::new`]'s `label_b`.
-    Second,
-}
-
-impl<'a> TwoRoots<'a> {
-    /// Compose two labeled roots. The labels need not be distinct at this layer (a caller that
-    /// built two identical labels gets `First` back for both, which is a wiring bug for the caller to
-    /// have caught before this point, not a runtime refusal a request has to pay for).
-    pub const fn new(label_a: &'a [u8], label_b: &'a [u8]) -> Self {
-        TwoRoots { label_a, label_b }
-    }
-
-    /// Resolve one absolute token against this namespace: which grant it names, and where inside
-    /// that grant's own root it lands, or [`PathRefusal`] with the same reasons a single [`DirectoryPath`]
-    /// refuses.
-    ///
-    /// A relative token is [`PathRefusal::NotAName`]: two roots give no reason to prefer either. So is a
-    /// token whose first component names neither label, which covers `/` alone and a leading `..`.
-    pub fn resolve(&self, token: &[u8]) -> Result<(GrantSide, DirectoryPath), PathRefusal> {
-        let p = path(token)?;
-        if !p.is_from_root() {
-            return Err(PathRefusal::NotAName);
-        }
-        self.resolve_absolute(&p)
-    }
-
-    /// [`TwoRoots::resolve`]'s absolute-path half.
-    fn resolve_absolute(&self, p: &Path<'_>) -> Result<(GrantSide, DirectoryPath), PathRefusal> {
-        self.try_resolve_absolute(p)
-            .unwrap_or(Err(PathRefusal::NotAName))
-    }
-
-    /// [`TwoRoots::resolve_absolute`], with the "no label matched" case told apart from a real
-    /// refusal: `None` when the token's first component is not `Down` at all (a bare `/` or a
-    /// leading `..`) or names neither label, `Some` once a label committed. `ShellHoldings::steps_after_start`
-    /// (`crate::lib`) makes the same split for a two-grant shell, and falls through to the bind
-    /// table only when no label matched, never when a label matched and applying the rest failed.
-    fn try_resolve_absolute(
-        &self,
-        p: &Path<'_>,
-    ) -> Option<Result<(GrantSide, DirectoryPath), PathRefusal>> {
-        let (label, rest) = match p.steps().split_first() {
-            Some((Step::Down(name), rest)) => (*name, rest),
-            _ => return None,
-        };
-        let side = if label == self.label_a {
-            GrantSide::First
-        } else if label == self.label_b {
-            GrantSide::Second
-        } else {
-            return None;
-        };
-        let mut working_directory = DirectoryPath::root();
-        Some(
-            working_directory
-                .apply(rest)
-                .map(|_| (side, working_directory)),
-        )
-    }
+    /// The shell's own tree, the one its `/` names.
+    Own,
+    /// The mounted tree, reached through the first component of its path.
+    Mounted,
 }
 
 /// How many names one [`Bindings`] can hold.
@@ -544,10 +537,11 @@ impl BindEntry {
 }
 
 /// Why [`Bindings::add`] refused. Each variant is a fact about the *table or the name*, the same
-/// discipline [`PathRefusal`] states for a path: never a permission, always a shape or a slot.
+/// discipline [`PathError`] states for a path: never a permission, always a shape or a slot. The
+/// name is provisional.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
-pub enum BindRefusal {
+pub enum BindError {
     /// The token is not a single nameable component: empty, too long, or carrying `/`.
     NotAName,
     /// This name is already bound. `bind` does not silently replace an entry, because a rebind a
@@ -558,31 +552,31 @@ pub enum BindRefusal {
     TooMany,
     /// This name is the first component of the path to a mounted tree ([`crate::MountedTree`]).
     /// A bound name wins over the literal first component of an absolute path, so binding it
-    /// would hide the mount point. Provisional name, kept from when a second tree had a label.
-    ReservedLabel,
+    /// would hide the mount point. The name is provisional.
+    HidesMountPoint,
 }
 
-impl BindRefusal {
-    /// The line the shell prints, in [`PathRefusal::message`]'s voice: what *is*, never what was
+impl BindError {
+    /// The line the shell prints, in [`PathError::message`]'s voice: what *is*, never what was
     /// denied.
     pub fn message(self) -> &'static str {
         match self {
-            BindRefusal::NotAName => "that is not a name: one component, at most 16 bytes",
-            BindRefusal::AlreadyBound => "that name is already bound; unbind it first",
-            BindRefusal::TooMany => "too many bound names: this shell tracks at most 4",
-            BindRefusal::ReservedLabel => "that name leads to where a tree is mounted",
+            BindError::NotAName => "that is not a name: one component, at most 16 bytes",
+            BindError::AlreadyBound => "that name is already bound; unbind it first",
+            BindError::TooMany => "too many bound names: this shell tracks at most 4",
+            BindError::HidesMountPoint => "that name leads to where a tree is mounted",
         }
     }
 }
 
-/// Prints [`BindRefusal::message`].
-impl core::fmt::Display for BindRefusal {
+/// Prints [`BindError::message`].
+impl core::fmt::Display for BindError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.message())
     }
 }
 
-impl core::error::Error for BindRefusal {}
+impl core::error::Error for BindError {}
 
 /// A shell's bound names, `bind`'s namespace: [`MAXIMUM_BINDS`] slots, no allocator, exactly
 /// [`DirectoryPath`]'s own shape. A [`BindEntry`] is a value, a [`DirectoryPath`] under a name, with no capability slot
@@ -614,22 +608,22 @@ impl Bindings {
     ///
     /// # Errors
     ///
-    /// - [`BindRefusal::NotAName`] when `name` is not a component or is longer than
+    /// - [`BindError::NotAName`] when `name` is not a component or is longer than
     ///   [`MAXIMUM_BOUND_NAME_BYTES`].
-    /// - [`BindRefusal::AlreadyBound`] when `name` is bound already.
-    /// - [`BindRefusal::TooMany`] when every one of the [`MAXIMUM_BINDS`] entries is taken.
-    pub fn add(&mut self, name: &[u8], position: DirectoryPath) -> Result<(), BindRefusal> {
+    /// - [`BindError::AlreadyBound`] when `name` is bound already.
+    /// - [`BindError::TooMany`] when every one of the [`MAXIMUM_BINDS`] entries is taken.
+    pub fn add(&mut self, name: &[u8], position: DirectoryPath) -> Result<(), BindError> {
         if !is_valid_component(name) || name.len() > MAXIMUM_BOUND_NAME_BYTES {
-            return Err(BindRefusal::NotAName);
+            return Err(BindError::NotAName);
         }
         if self.lookup(name).is_some() {
-            return Err(BindRefusal::AlreadyBound);
+            return Err(BindError::AlreadyBound);
         }
         let slot = self
             .entries
             .iter_mut()
             .find(|e| e.is_none())
-            .ok_or(BindRefusal::TooMany)?;
+            .ok_or(BindError::TooMany)?;
         let mut packed = [0u8; MAXIMUM_BOUND_NAME_BYTES];
         packed[..name.len()].copy_from_slice(name);
         *slot = Some(BindEntry {
@@ -659,18 +653,42 @@ mod verification;
 mod tests {
     use super::*;
 
+    /// A component past the depth is `None`, where it was an empty slice or a panic.
+    #[test]
+    fn a_component_past_the_depth_is_none_even_on_a_full_path() {
+        let mut full = DirectoryPath::root();
+        for name in [b"a", b"b", b"c", b"d", b"e", b"f", b"g", b"h"] {
+            full.descend(name).unwrap();
+        }
+        assert_eq!(full.depth(), MAXIMUM_DEPTH);
+        assert_eq!(full.component(MAXIMUM_DEPTH - 1), Some(&b"h"[..]));
+        assert_eq!(full.component(MAXIMUM_DEPTH), None);
+        assert_eq!(full.components().len(), MAXIMUM_DEPTH);
+        let mut short = DirectoryPath::root();
+        short.descend(b"a").unwrap();
+        assert_eq!(short.component(1), None);
+        assert_eq!(DirectoryPath::root().components().next(), None);
+        let mut walked = full.components();
+        walked.next();
+        assert_eq!(
+            walked.size_hint(),
+            (MAXIMUM_DEPTH - 1, Some(MAXIMUM_DEPTH - 1))
+        );
+        assert_eq!(walked.last(), Some(&b"h"[..]));
+    }
+
     /// **A descent past the deepest level the shell tracks is refused**, however short the name,
     /// and a name that is not a component is refused at the root, however much room is left.
     #[test]
     fn descend_refuses_past_the_depth_and_a_non_component() {
         let mut path = DirectoryPath::root();
-        assert_eq!(path.descend(b"a/b"), Err(PathRefusal::NotAName));
-        assert_eq!(path.descend(b""), Err(PathRefusal::NotAName));
+        assert_eq!(path.descend(b"a/b"), Err(PathError::NotAName));
+        assert_eq!(path.descend(b""), Err(PathError::NotAName));
         assert!(path.is_root());
         for _ in 0..MAXIMUM_DEPTH {
             assert_eq!(path.descend(b"a"), Ok(()));
         }
-        assert_eq!(path.descend(b"a"), Err(PathRefusal::TooDeep));
+        assert_eq!(path.descend(b"a"), Err(PathError::TooDeep));
         assert_eq!(path.depth(), MAXIMUM_DEPTH);
     }
 
@@ -682,7 +700,7 @@ mod tests {
         let mut bindings = Bindings::none();
         assert_eq!(
             bindings.add(&longest, DirectoryPath::root()),
-            Err(BindRefusal::NotAName)
+            Err(BindError::NotAName)
         );
         assert_eq!(
             bindings.add(&longest[..MAXIMUM_BOUND_NAME_BYTES], DirectoryPath::root()),
@@ -728,8 +746,8 @@ mod tests {
     }
 
     /// Walk a token from a starting position, the way `cd` does.
-    fn cd(working_directory: &mut DirectoryPath, token: &str) -> Result<(), PathRefusal> {
-        let p = path(token.as_bytes())?;
+    fn cd(working_directory: &mut DirectoryPath, token: &str) -> Result<(), PathError> {
+        let p = Path::parse(token.as_bytes())?;
         *working_directory = working_directory.resolve(&p)?;
         Ok(())
     }
@@ -763,19 +781,19 @@ mod tests {
     #[test]
     fn each_refusal_is_its_own_exact_sentence() {
         assert_eq!(
-            PathRefusal::NotAName.message(),
+            PathError::NotAName.message(),
             "that is not a name: one component, at most 252 bytes",
         );
         assert_eq!(
-            PathRefusal::PathTooLong.message(),
+            PathError::PathTooLong.message(),
             "too long: this shell tracks at most 512 bytes of path below its root",
         );
         assert_eq!(
-            PathRefusal::TooDeep.message(),
+            PathError::TooDeep.message(),
             "too deep: this shell tracks at most 8 levels below its root",
         );
         assert_eq!(
-            PathRefusal::AtYourRoot.message(),
+            PathError::AtYourRoot.message(),
             "you are at your root; there is nothing above it to name",
         );
     }
@@ -842,10 +860,7 @@ mod tests {
     #[test]
     fn dot_dot_clamps_at_your_root_and_never_climbs_out() {
         let mut working_directory = DirectoryPath::root();
-        assert_eq!(
-            cd(&mut working_directory, ".."),
-            Err(PathRefusal::AtYourRoot)
-        );
+        assert_eq!(cd(&mut working_directory, ".."), Err(PathError::AtYourRoot));
         assert_pwd(&working_directory, b"/"); // "a refused `..` must not have moved anything"
 
         cd(&mut working_directory, "a/b").unwrap();
@@ -860,7 +875,7 @@ mod tests {
         cd(&mut working_directory, "a").unwrap();
         assert_eq!(
             cd(&mut working_directory, "../../.."),
-            Err(PathRefusal::AtYourRoot)
+            Err(PathError::AtYourRoot)
         );
         assert_pwd(&working_directory, b"/a"); // "a refused path must move nothing at all"
     }
@@ -879,18 +894,18 @@ mod tests {
     /// and what it roots in is the one directory capability the holder was granted.
     #[test]
     fn an_absolute_path_is_rooted_in_your_own_namespace() {
-        let p = path(b"/etc/passwd").unwrap();
+        let p = Path::parse(b"/etc/passwd").unwrap();
         assert!(p.is_from_root());
         assert_eq!(p.steps(), &[Step::Down(b"etc"), Step::Down(b"passwd")]);
 
         // `/` alone is your root: a place, not a name, so it has no final component to act on.
-        let root = path(b"/").unwrap();
+        let root = Path::parse(b"/").unwrap();
         assert!(root.is_from_root());
         assert!(root.steps().is_empty());
         assert_eq!(root.split_last_component(), None);
 
         // A relative token that merely contains a slash is unchanged, and is *not* from the root.
-        assert!(!path(b"a/b").unwrap().is_from_root());
+        assert!(!Path::parse(b"a/b").unwrap().is_from_root());
     }
 
     /// **An absolute path means the same place wherever you stand**, which is the whole of what
@@ -911,7 +926,7 @@ mod tests {
         let n = deep.render(&mut buf);
         let mut elsewhere = DirectoryPath::root();
         cd(&mut elsewhere, "somewhere/else").unwrap();
-        let p = path(&buf[..n]).unwrap();
+        let p = Path::parse(&buf[..n]).unwrap();
         assert_eq!(elsewhere.resolve(&p).unwrap(), deep);
     }
 
@@ -924,15 +939,15 @@ mod tests {
         cd(&mut working_directory, "a/b").unwrap();
         assert_eq!(
             cd(&mut working_directory, "/.."),
-            Err(PathRefusal::AtYourRoot)
+            Err(PathError::AtYourRoot)
         );
         assert_eq!(
             cd(&mut working_directory, "/../../elsewhere"),
-            Err(PathRefusal::AtYourRoot)
+            Err(PathError::AtYourRoot)
         );
         assert_eq!(
             cd(&mut working_directory, "/a/../../b"),
-            Err(PathRefusal::AtYourRoot)
+            Err(PathError::AtYourRoot)
         );
         // A refused absolute path moves nothing, the same all-or-nothing rule a relative one has.
         assert_pwd(&working_directory, b"/a/b");
@@ -950,7 +965,7 @@ mod tests {
             cd(&mut absolute, token).unwrap();
 
             let mut walked = DirectoryPath::root();
-            for step in path(token.as_bytes()).unwrap().steps() {
+            for step in Path::parse(token.as_bytes()).unwrap().steps() {
                 match step {
                     Step::Down(name) => assert!(walked.descend(name).is_ok()),
                     Step::Up => assert!(walked.ascend().is_ok()),
@@ -964,32 +979,32 @@ mod tests {
     /// cannot succeed is never sent.
     #[test]
     fn a_component_that_cannot_be_a_name_is_refused_before_anything_is_sent() {
-        assert_eq!(path(b""), Err(PathRefusal::NotAName));
-        assert_eq!(path(b"."), Err(PathRefusal::NotAName));
+        assert_eq!(Path::parse(b""), Err(PathError::NotAName));
+        assert_eq!(Path::parse(b"."), Err(PathError::NotAName));
         let mut long = [b'/'; MAXIMUM_NAME_BYTES + 3];
         long[1..MAXIMUM_NAME_BYTES + 2].fill(b'n');
         assert_eq!(
-            path(&long[..MAXIMUM_NAME_BYTES + 2]),
-            Err(PathRefusal::NotAName),
+            Path::parse(&long[..MAXIMUM_NAME_BYTES + 2]),
+            Err(PathError::NotAName),
             "/ and one byte too many"
         );
         let mut under = [b'n'; MAXIMUM_NAME_BYTES + 3];
         under[..2].copy_from_slice(b"a/");
         assert_eq!(
-            path(&under),
-            Err(PathRefusal::NotAName),
+            Path::parse(&under),
+            Err(PathError::NotAName),
             "a/ and one byte too many"
         );
         // A directory may be named as long as a file, and the shell can stand in it.
-        assert!(path(b"a/least_authority_demo").is_ok());
+        assert!(Path::parse(b"a/least_authority_demo").is_ok());
         let mut working_directory = DirectoryPath::root();
         assert_eq!(cd(&mut working_directory, "seventeen-bytes!!"), Ok(()));
         assert_eq!(working_directory.last(), Some(&b"seventeen-bytes!!"[..]));
-        assert_eq!(path(b"a/b\\c"), Err(PathRefusal::NotAName));
-        assert_eq!(path(b"a:b"), Err(PathRefusal::NotAName));
+        assert_eq!(Path::parse(b"a/b\\c"), Err(PathError::NotAName));
+        assert_eq!(Path::parse(b"a:b"), Err(PathError::NotAName));
         // Nine components, one more than the shell tracks. Refused rather than truncated: a
         // truncated path names a different directory.
-        assert_eq!(path(b"a/a/a/a/a/a/a/a/a"), Err(PathRefusal::TooDeep));
+        assert_eq!(Path::parse(b"a/a/a/a/a/a/a/a/a"), Err(PathError::TooDeep));
     }
 
     /// A descent past the depth the shell tracks is refused, and refused **before** it moves.
@@ -999,7 +1014,7 @@ mod tests {
         for _ in 0..MAXIMUM_DEPTH {
             cd(&mut working_directory, "d").unwrap();
         }
-        assert_eq!(cd(&mut working_directory, "d"), Err(PathRefusal::TooDeep));
+        assert_eq!(cd(&mut working_directory, "d"), Err(PathError::TooDeep));
         assert_eq!(working_directory.depth(), MAXIMUM_DEPTH);
     }
 
@@ -1014,11 +1029,11 @@ mod tests {
         let two = working_directory;
         assert_eq!(
             working_directory.apply(&[Step::Down(b"sixsix")]),
-            Err(PathRefusal::PathTooLong),
+            Err(PathError::PathTooLong),
             "two of the longest names leave six bytes, one short of a six-byte component"
         );
         let mut refused = working_directory;
-        assert_eq!(refused.descend(b"sixsix"), Err(PathRefusal::PathTooLong));
+        assert_eq!(refused.descend(b"sixsix"), Err(PathError::PathTooLong));
         let mut five = working_directory;
         assert!(
             five.descend(b"five!").is_ok(),
@@ -1028,7 +1043,7 @@ mod tests {
             working_directory, two,
             "a refused descent leaves the shell where it was"
         );
-        assert_eq!(working_directory.component(1), &longest[..]);
+        assert_eq!(working_directory.component(1), Some(&longest[..]));
 
         assert_eq!(working_directory.ascend(), Ok(()));
         assert!(working_directory.descend(b"short").is_ok());
@@ -1044,19 +1059,24 @@ mod tests {
     /// The grant-time split: the directory to narrow, and the one name in it.
     #[test]
     fn a_token_splits_into_the_directory_to_resolve_and_the_final_name() {
-        let p = path(b"logs/2026/report.txt").unwrap();
+        let p = Path::parse(b"logs/2026/report.txt").unwrap();
         let (lead, name) = p.split_last_component().unwrap();
         assert_eq!(name, b"report.txt");
         assert_eq!(lead, &[Step::Down(b"logs"), Step::Down(b"2026")]);
 
         // A bare name is the common case: no lead, and the name is resolved where you stand.
-        let p = path(b"report.txt").unwrap();
+        let p = Path::parse(b"report.txt").unwrap();
         let (lead, name) = p.split_last_component().unwrap();
         assert!(lead.is_empty());
         assert_eq!(name, b"report.txt");
 
         // A path ending in `..` designates a directory, so it cannot be the file half of a grant.
-        assert!(path(b"a/..").unwrap().split_last_component().is_none());
+        assert!(
+            Path::parse(b"a/..")
+                .unwrap()
+                .split_last_component()
+                .is_none()
+        );
     }
 
     /// A render into a short buffer truncates instead of faulting: a shell drawing a prompt must
@@ -1072,66 +1092,6 @@ mod tests {
         assert_eq!(working_directory.render(&mut none), 0);
     }
 
-    /// **`/a/x` and `/b/y` both resolve, to the grant their own label names**, checked as pure
-    /// logic before any capability exists.
-    #[test]
-    fn each_label_reaches_its_own_grant_and_only_its_own_grant() {
-        let roots = TwoRoots::new(b"a", b"b");
-
-        let (side, working_directory) = roots.resolve(b"/a/x").unwrap();
-        assert_eq!(side, GrantSide::First);
-        assert_eq!(working_directory.depth(), 1);
-        assert_eq!(working_directory.component(0), b"x");
-
-        let (side, working_directory) = roots.resolve(b"/b/y").unwrap();
-        assert_eq!(side, GrantSide::Second);
-        assert_eq!(working_directory.depth(), 1);
-        assert_eq!(working_directory.component(0), b"y");
-    }
-
-    /// **`/a/../b` is refused**, the roadmap block's own negative control: "proving neither
-    /// subtree can name the other's parent." It is refused for the same reason `..` at a single
-    /// grant's root is refused, `PathRefusal::AtYourRoot`, because selecting `a` leaves nothing above
-    /// `a`'s own root to pop, and `b` is never reached to be a question.
-    #[test]
-    fn dot_dot_cannot_cross_from_one_grant_into_the_other() {
-        let roots = TwoRoots::new(b"a", b"b");
-        assert_eq!(roots.resolve(b"/a/../b"), Err(PathRefusal::AtYourRoot));
-        // Symmetric, and however many `..`s a token carries, the whole token is refused rather
-        // than moving partway, by `DirectoryPath::apply`'s own all-or-nothing rule.
-        assert_eq!(roots.resolve(b"/b/../../a"), Err(PathRefusal::AtYourRoot));
-    }
-
-    /// A relative token has no root to pick a grant from, and there is no default grant to fall
-    /// back on: a two-root holder is not "standing" in either one.
-    #[test]
-    fn a_relative_token_has_no_grant_to_resolve_against() {
-        let roots = TwoRoots::new(b"a", b"b");
-        assert_eq!(roots.resolve(b"x"), Err(PathRefusal::NotAName));
-    }
-
-    /// A token whose first component names neither label is refused the same way, and so is the
-    /// bare root: nothing in a two-grant namespace answers "what is at the top of both".
-    #[test]
-    fn an_unknown_label_and_the_bare_root_are_both_refused() {
-        let roots = TwoRoots::new(b"a", b"b");
-        assert_eq!(roots.resolve(b"/c/x"), Err(PathRefusal::NotAName));
-        assert_eq!(roots.resolve(b"/"), Err(PathRefusal::NotAName));
-        assert_eq!(roots.resolve(b"/.."), Err(PathRefusal::NotAName));
-    }
-
-    /// `..` composes inside a grant exactly as it does for a single [`DirectoryPath`], because it is the
-    /// same [`DirectoryPath::apply`] running underneath: this is not a second implementation to keep in
-    /// step with the first.
-    #[test]
-    fn dot_dot_composes_inside_one_grant_the_same_as_a_single_root_does() {
-        let roots = TwoRoots::new(b"a", b"b");
-        let (side, working_directory) = roots.resolve(b"/a/x/../y").unwrap();
-        assert_eq!(side, GrantSide::First);
-        assert_eq!(working_directory.depth(), 1);
-        assert_eq!(working_directory.component(0), b"y");
-    }
-
     // ---- `bind`: a value under a name ----
 
     /// A name already bound refuses a second bind, and the first is untouched: no silent
@@ -1145,7 +1105,7 @@ mod tests {
         binds.add(b"x", first).unwrap();
         let mut second = DirectoryPath::root();
         second.descend(b"b").unwrap();
-        assert_eq!(binds.add(b"x", second), Err(BindRefusal::AlreadyBound),);
+        assert_eq!(binds.add(b"x", second), Err(BindError::AlreadyBound),);
         // Still resolves to the first, untouched.
         assert_eq!(binds.lookup(b"x").unwrap().position(), first);
     }
@@ -1160,7 +1120,7 @@ mod tests {
         }
         assert_eq!(
             binds.add(b"one-too-many", DirectoryPath::root()),
-            Err(BindRefusal::TooMany),
+            Err(BindError::TooMany),
         );
     }
 
@@ -1171,32 +1131,32 @@ mod tests {
         let mut binds = Bindings::default();
         assert_eq!(
             binds.add(b"a/b", DirectoryPath::root()),
-            Err(BindRefusal::NotAName),
+            Err(BindError::NotAName),
         );
         assert_eq!(
             binds.add(b"", DirectoryPath::root()),
-            Err(BindRefusal::NotAName)
+            Err(BindError::NotAName)
         );
     }
 
-    /// [`BindRefusal::message`], pinned exactly, [`each_refusal_is_its_own_exact_sentence`]'s
+    /// [`BindError::message`], pinned exactly, [`each_refusal_is_its_own_exact_sentence`]'s
     /// reason: each is a fixed half of a line the prompt prints.
     #[test]
     fn each_bind_refusal_is_its_own_exact_sentence() {
         assert_eq!(
-            BindRefusal::NotAName.message(),
+            BindError::NotAName.message(),
             "that is not a name: one component, at most 16 bytes",
         );
         assert_eq!(
-            BindRefusal::AlreadyBound.message(),
+            BindError::AlreadyBound.message(),
             "that name is already bound; unbind it first",
         );
         assert_eq!(
-            BindRefusal::TooMany.message(),
+            BindError::TooMany.message(),
             "too many bound names: this shell tracks at most 4",
         );
         assert_eq!(
-            BindRefusal::ReservedLabel.message(),
+            BindError::HidesMountPoint.message(),
             "that name leads to where a tree is mounted",
         );
     }

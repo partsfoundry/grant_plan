@@ -1,12 +1,13 @@
-//! **Why an invocation was refused**: `Refusal`, the fixed sentence each variant prints, and
+//! **Why an invocation was refused**: `Error`, the fixed sentence each variant prints, and
 //! `CapabilityKind`.
 //! The crate root re-exports every public item.
 
 /// Why an invocation was refused, decided at the prompt before any spawn. Each variant maps to one
-/// legible line; [`Refusal::message`] is the fixed half, host-tested so the wording cannot drift.
+/// legible line; [`Error::message`] is the fixed half, host-tested so the wording cannot drift.
+/// The name is provisional.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
-pub enum Refusal {
+pub enum Error {
     /// The named program does not exist. Also where a mistyped builtin lands, since with the `run`
     /// verb gone the first word is either a builtin or a program name.
     NoSuchProgram,
@@ -35,12 +36,12 @@ pub enum Refusal {
     NoSuchOption,
     /// The named file is not something a grant can carry: a path that designates a directory
     /// rather than a file (`..`, `/`), or a name a grant cannot hold. A path the shell cannot walk,
-    /// a component too long to be a name among them, is [`Refusal::PathNotNameable`].
+    /// a component too long to be a name among them, is [`Error::PathNotNameable`].
     FileNotNameable,
     /// **A path the shell cannot walk**, with the cause, which [`core::error::Error::source`]
     /// answers: a component that is not a name, too deep, too long, or `..` above the root.
     /// Provisional name.
-    PathNotNameable(crate::navigation::PathRefusal),
+    PathNotNameable(crate::navigation::PathError),
     /// The program takes no memory grant, but `--mem` was given.
     MemoryGrantForbidden,
     /// The program requires a memory grant, but none was given.
@@ -69,7 +70,7 @@ pub enum Refusal {
     TooManyNames,
     /// A name a pattern matched cannot travel in a grant (longer than
     /// [`expansion::MAXIMUM_NAME_BYTES`](crate::expansion::MAXIMUM_NAME_BYTES)). Refused whole rather than dropped
-    /// from the set, for [`Refusal::TooManyNames`]'s reason.
+    /// from the set, for [`Error::TooManyNames`]'s reason.
     MatchNotNameable,
     /// A pattern somewhere other than a token's **last** component (`*/report.txt`). Selecting
     /// directories to walk is an authority question, not a matching one, so it is not something a
@@ -152,7 +153,7 @@ pub enum Refusal {
     /// truthful refusal: `2>` binds to something the manifest offers,
     /// and a program whose diagnostics ride its one output in-band has nothing for it to bind to.
     /// It is not "you may not do that"; it is "there is no second stream here to name", which is
-    /// [`NoSuchProgram`](Refusal::NoSuchProgram)'s shape applied to a stream.
+    /// [`NoSuchProgram`](Error::NoSuchProgram)'s shape applied to a stream.
     NoDiagnosticStream,
     /// **This program reads no input**, and the line gave it one. Authority that moved for no
     /// reason, refused for the same reason an unplaceable token is.
@@ -201,11 +202,11 @@ pub enum Refusal {
         offset: usize,
     },
     /// **A connector with nothing on one side of it** (`&& date`, `date &&`). The mirror of
-    /// [`EmptyStage`](Refusal::EmptyStage) one level out: `&&` asks about a command that ran, and
+    /// [`EmptyStage`](Error::EmptyStage) one level out: `&&` asks about a command that ran, and
     /// there is no command.
     EmptySegment,
     /// **More commands on one line than the shell will sequence.** A ceiling like
-    /// [`TooManyStages`](Refusal::TooManyStages), and a line that wants more is better written as
+    /// [`TooManyStages`](Error::TooManyStages), and a line that wants more is better written as
     /// several lines than silently truncated.
     TooManySegments,
     // ---- The words of a program that hears them.
@@ -218,7 +219,7 @@ pub enum Refusal {
     PatternInArguments,
     /// **The words do not fit on one argument page** (`program_argument_contract::MAXIMUM_RECORDS_BYTES`, 4,080 bytes
     /// with a four-byte length per word). Refused whole rather than truncated, for
-    /// [`Refusal::TooManyNames`]'s reason.
+    /// [`Error::TooManyNames`]'s reason.
     ArgumentsTooLong,
     // ---- The scoped block and isolation, a subshell without `fork`. Spellings provisional.
     /// **A scoped block that is not `scope { commands }`**: no braces, a brace that never closes,
@@ -245,12 +246,13 @@ pub enum Refusal {
 /// The kind of capability a command designated but the shell cannot back. There is one kind; the
 /// enum exists so device and endpoint grants slot in without changing the refusal's shape.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum CapabilityKind {
     /// A file or directory, designated by naming it.
     File,
 }
 
-impl Refusal {
+impl Error {
     /// The fixed, program-independent half of the refusal line. The shell prefixes the program
     /// name or the offending token where a variant needs it. The strings are the deliverable's
     /// voice: a refusal that reads like the capability model, not like errno.
@@ -259,146 +261,142 @@ impl Refusal {
             // The hint is not decoration. With `run` gone, a mistyped builtin and a mistyped
             // program name arrive at the same refusal, so this line has to be able to point at
             // both halves of what the prompt understands.
-            Refusal::NoSuchProgram => "no such program (try 'help' for the builtins)",
-            Refusal::NoSuchCapability(CapabilityKind::File) => {
+            Error::NoSuchProgram => "no such program (try 'help' for the builtins)",
+            Error::NoSuchCapability(CapabilityKind::File) => {
                 "you hold no such capability: this shell was granted no directory to narrow"
             }
             // "drop the name", in the same voice as "drop the --mem": the token would have been a
             // file, and this program is declared to take none.
-            Refusal::FileForbidden => "takes no file; drop the name",
-            Refusal::FileRequired => "is granted one file; name it on the line",
-            Refusal::DirectoryRequired => "is granted the directory holding what you name; name it",
-            Refusal::NoSuchOption => "no such option (this shell will not pass one along unread)",
-            Refusal::FileNotNameable => {
+            Error::FileForbidden => "takes no file; drop the name",
+            Error::FileRequired => "is granted one file; name it on the line",
+            Error::DirectoryRequired => "is granted the directory holding what you name; name it",
+            Error::NoSuchOption => "no such option (this shell will not pass one along unread)",
+            Error::FileNotNameable => {
                 "that is not a name this shell can grant: at most 252 bytes a name, 8 deep, 512 bytes a path"
             }
             // Each of these says what the *pattern* designates, because that is the grant. None of
             // them can be phrased as a permission, and none should be: nothing was denied, the
             // command either named something grantable or it did not.
-            Refusal::NoMatch => "no name here matches that pattern, so there is nothing to grant",
-            Refusal::TooManyNames => {
+            Error::NoMatch => "no name here matches that pattern, so there is nothing to grant",
+            Error::TooManyNames => {
                 "that pattern matched more names than one grant can carry (at most 8, 512 bytes of name)"
             }
-            Refusal::MatchNotNameable => {
+            Error::MatchNotNameable => {
                 "a name it matched cannot travel in a grant: at most 252 bytes"
             }
-            Refusal::PatternInPath => {
+            Error::PatternInPath => {
                 "a pattern names files, not directories to walk: only the last component may be one"
             }
-            Refusal::Unexpanded => {
+            Error::Unexpanded => {
                 "there is nothing here to expand that pattern against: this shell holds no directory"
             }
-            Refusal::AmbiguousFile => {
+            Error::AmbiguousFile => {
                 "is granted one file, and that pattern matched more than one name"
             }
-            Refusal::PathNotNameable(_) => "that is not a path this shell can walk",
-            Refusal::MemoryGrantForbidden => "takes no memory grant; drop the --mem",
-            Refusal::MemoryGrantRequired => "needs a memory grant; add --mem <pages>",
-            Refusal::MemoryGrantOutOfRange { .. } => "memory grant is out of the range it declares",
-            Refusal::ProgramArgumentRequired => "needs an integer argument",
-            Refusal::ProgramArgumentForbidden => "takes no argument",
-            Refusal::Unexpected => {
+            Error::PathNotNameable(_) => "that is not a path this shell can walk",
+            Error::MemoryGrantForbidden => "takes no memory grant; drop the --mem",
+            Error::MemoryGrantRequired => "needs a memory grant; add --mem <pages>",
+            Error::MemoryGrantOutOfRange { .. } => "memory grant is out of the range it declares",
+            Error::ProgramArgumentRequired => "needs an integer argument",
+            Error::ProgramArgumentForbidden => "takes no argument",
+            Error::Unexpected => {
                 "unexpected argument (this shell will not grant what it cannot place)"
             }
             // The operators' refusals. Each says what the line designates rather than what was
             // denied, in the same voice as the grant refusals above: nothing here consults a
             // permission, and a pipeline that could not be built is a line that did not name one.
-            Refusal::NoRedirectTarget { .. } => {
-                "a redirection names a file; this one names nothing"
-            }
-            Refusal::RedirectRepeated { .. } => {
+            Error::NoRedirectTarget { .. } => "a redirection names a file; this one names nothing",
+            Error::RedirectRepeated { .. } => {
                 "one output and one input to a stage: this line names two of one of them"
             }
-            Refusal::RedirectMidPipeline { .. } => {
+            Error::RedirectMidPipeline { .. } => {
                 "the pipeline already says where that goes: only the first stage takes input and \
                  only the last is redirected"
             }
-            Refusal::WordAfterRedirect { .. } => {
+            Error::WordAfterRedirect { .. } => {
                 "the redirection goes last: write 'wc < report.txt', not '< report.txt wc'"
             }
-            Refusal::EmptyStage { .. } => "a pipeline stage with no command in it",
-            Refusal::TooManyStages { .. } => {
-                "that is more stages than one line carries (at most 4)"
-            }
-            Refusal::PatternInRedirect { .. } => {
+            Error::EmptyStage { .. } => "a pipeline stage with no command in it",
+            Error::TooManyStages { .. } => "that is more stages than one line carries (at most 4)",
+            Error::PatternInRedirect { .. } => {
                 "a redirection names one file, and a pattern designates a set"
             }
-            Refusal::NotAByteStream => {
+            Error::NotAByteStream => {
                 "does not write a byte stream, so there is nothing for > or | to redirect"
             }
-            Refusal::NoDiagnosticStream => {
+            Error::NoDiagnosticStream => {
                 "declares no second output, so there is nothing for 2> to name (its diagnostics \
                  ride its output)"
             }
-            Refusal::InputForbidden => "reads no input; there is no slot for those bytes to go in",
-            Refusal::InputRequired => {
+            Error::InputForbidden => "reads no input; there is no slot for those bytes to go in",
+            Error::InputRequired => {
                 "reads an input stream: name a file, redirect with '<', or pipe into it"
             }
-            Refusal::NotAPipelineStage => {
+            Error::NotAPipelineStage => {
                 "is a builtin that produces no stream, so it cannot be a stage of a pipeline"
             }
             // Phrased about the line rather than about the program, because it is true of neither
             // one alone: the program is fine and the shell is fine, and what cannot be done is this
             // shell feeding it and reading it at the same time.
-            Refusal::NoReaderStage => {
+            Error::NoReaderStage => {
                 "writes while it reads, and this shell can only wait on one thing at a time: give \
                  it a reader that is not this shell, as in '| wc'"
             }
             // Quoting and sequencing. Each names what the line is missing rather than what it did wrong,
             // and the quoting pair say *why* the shape is the shape: a token here is a slice of
             // what you typed, so there is nothing to join pieces into.
-            Refusal::UnclosedQuote { .. } => {
+            Error::UnclosedQuote { .. } => {
                 "a quote here is never closed, so the line ends mid-name"
             }
-            Refusal::PartlyQuoted { .. } => {
+            Error::PartlyQuoted { .. } => {
                 "quote a whole word: this shell hands a name over as the bytes you typed, so it \
                  cannot join pieces of one"
             }
-            Refusal::EmptySegment => "a connector with no command on one side of it",
-            Refusal::TooManySegments => "that is more commands than one line sequences (at most 8)",
-            Refusal::PatternInArguments => {
+            Error::EmptySegment => "a connector with no command on one side of it",
+            Error::TooManySegments => "that is more commands than one line sequences (at most 8)",
+            Error::PatternInArguments => {
                 "its words are not expanded, so a pattern would reach it as it is: quote it to mean that"
             }
-            Refusal::ArgumentsTooLong => {
+            Error::ArgumentsTooLong => {
                 "those words do not fit on its argument page (4,080 bytes, four more for each word)"
             }
             // The scoped block's, in `ScopedBlock::message`.
-            Refusal::ScopeMalformed => ScopedBlock::Malformed.message(),
-            Refusal::ScopeTooDeep => ScopedBlock::TooDeep.message(),
-            Refusal::ScopeCannotRestore => ScopedBlock::CannotRestore.message(),
-            Refusal::IsolationNotBuilt => ScopedBlock::IsolationNotBuilt.message(),
-            Refusal::GroupingParentheses => ScopedBlock::GroupingParentheses.message(),
+            Error::ScopeMalformed => ScopedBlock::Malformed.message(),
+            Error::ScopeTooDeep => ScopedBlock::TooDeep.message(),
+            Error::ScopeCannotRestore => ScopedBlock::CannotRestore.message(),
+            Error::IsolationNotBuilt => ScopedBlock::IsolationNotBuilt.message(),
+            Error::GroupingParentheses => ScopedBlock::GroupingParentheses.message(),
         }
     }
 }
 
-/// Prints [`Refusal::message`]. A program name or token the shell prefixes is the shell's to add.
-impl core::fmt::Display for Refusal {
+/// Prints [`Error::message`]. A program name or token the shell prefixes is the shell's to add.
+impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.message())
     }
 }
 
-/// [`Refusal::PathNotNameable`] answers its path refusal from `source`; every other refusal has
+/// [`Error::PathNotNameable`] answers its path refusal from `source`; every other refusal has
 /// no cause beneath it.
-impl core::error::Error for Refusal {
+impl core::error::Error for Error {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            Refusal::PathNotNameable(cause) => Some(cause),
+            Error::PathNotNameable(cause) => Some(cause),
             _ => None,
         }
     }
 }
 
-impl Refusal {
+impl Error {
     /// The same refusal with its offset moved on by `by`, for a refusal read from a token that
     /// starts `by` bytes into the bytes the caller was given. A refusal with no offset is unchanged.
     pub(crate) fn shifted(self, by: usize) -> Self {
         match self {
-            Refusal::UnclosedQuote { offset } => Refusal::UnclosedQuote {
+            Error::UnclosedQuote { offset } => Error::UnclosedQuote {
                 offset: offset + by,
             },
-            Refusal::PartlyQuoted { offset } => Refusal::PartlyQuoted {
+            Error::PartlyQuoted { offset } => Error::PartlyQuoted {
                 offset: offset + by,
             },
             other => other,
@@ -406,7 +404,7 @@ impl Refusal {
     }
 }
 
-/// The scoped block's refusals, apart from the rest of [`Refusal`] so that [`ScopedBlock::message`]
+/// The scoped block's refusals, apart from the rest of [`Error`] so that [`ScopedBlock::message`]
 /// lists exactly these cases and the compiler proves it does.
 #[derive(Clone, Copy)]
 enum ScopedBlock {

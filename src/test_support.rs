@@ -133,14 +133,14 @@ pub(crate) fn plan_named_stage(
     shell_holdings: ShellHoldings,
     expanded: Expansion,
     streams: Streams,
-) -> Result<Endowment, Refusal> {
+) -> Result<Endowment, Error> {
     if let Some(r) = run.misquoted {
         return Err(r);
     }
     if run.program == b"swish" {
-        return Err(Refusal::IsolationNotBuilt);
+        return Err(Error::IsolationNotBuilt);
     }
-    let manifest = rows::named(run.program).ok_or(Refusal::NoSuchProgram)?;
+    let manifest = rows::named(run.program).ok_or(Error::NoSuchProgram)?;
     plan_against_with_streams(run, manifest, &shell_holdings, &expanded, &streams)
 }
 
@@ -149,7 +149,7 @@ pub(crate) fn plan_named(
     run: &ParsedInvocation<'_>,
     shell_holdings: ShellHoldings,
     expanded: Expansion,
-) -> Result<Endowment, Refusal> {
+) -> Result<Endowment, Error> {
     plan_named_stage(run, shell_holdings, expanded, Streams::default())
 }
 
@@ -159,7 +159,7 @@ pub(crate) fn plan_named(
 pub(crate) fn plan(
     run: &ParsedInvocation<'_>,
     shell_holdings: ShellHoldings,
-) -> Result<Endowment, Refusal> {
+) -> Result<Endowment, Error> {
     plan_named(run, shell_holdings, Expansion::none())
 }
 
@@ -167,7 +167,7 @@ pub(crate) fn plan_against(
     run: &ParsedInvocation<'_>,
     m: Manifest,
     shell_holdings: ShellHoldings,
-) -> Result<Endowment, Refusal> {
+) -> Result<Endowment, Error> {
     crate::plan_against(run, m, &shell_holdings, &Expansion::none())
 }
 
@@ -236,7 +236,7 @@ pub(crate) fn plan_streams(
     run: &ParsedInvocation<'_>,
     shell_holdings: ShellHoldings,
     streams: Streams,
-) -> Result<Endowment, Refusal> {
+) -> Result<Endowment, Error> {
     plan_named_stage(run, shell_holdings, Expansion::none(), streams)
 }
 
@@ -250,7 +250,7 @@ pub(crate) fn plan_streams(
 /// What [`plan_line`] answers: the planned stages and how many there are, or the stage index
 /// that refused and why. Named because the tuple is long enough that clippy is right about it.
 pub(crate) type Planned =
-    Result<([Option<Endowment>; line::MAXIMUM_STAGES], usize), (usize, Refusal)>;
+    Result<([Option<Endowment>; line::MAXIMUM_STAGES], usize), (usize, Error)>;
 
 pub(crate) fn plan_line(text: &[u8], shell_holdings: ShellHoldings) -> Planned {
     let l = line::split(text).map_err(|r| (0, r))?;
@@ -277,7 +277,7 @@ pub(crate) fn plan_line(text: &[u8], shell_holdings: ShellHoldings) -> Planned {
     let mut plans: [Option<Endowment>; line::MAXIMUM_STAGES] = [None; line::MAXIMUM_STAGES];
     for (i, stage) in l.stages().iter().enumerate() {
         let CommandLine::Run(run) = parse(stage) else {
-            return Err((i, Refusal::NotAPipelineStage));
+            return Err((i, Error::NotAPipelineStage));
         };
         let streams = Streams {
             sink: l.stage_sink(i, out),

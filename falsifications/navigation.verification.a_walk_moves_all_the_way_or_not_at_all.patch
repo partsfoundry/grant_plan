@@ -14,7 +14,7 @@ diff --git a/src/navigation.rs b/src/navigation.rs
 -                Step::Down(name) => next.descend(name)?,
 +                Step::Down(name) => {
 +                    if let Err(refusal) = next.descend(name) {
-+                        if refusal == PathRefusal::NotAName {
++                        if refusal == PathError::NotAName {
 +                            *self = next;
 +                        }
 +                        return Err(refusal);

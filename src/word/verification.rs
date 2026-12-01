@@ -4,7 +4,7 @@
 use super::*;
 
 /// Falsification: replayable `falsifications/word.verification.a_word_is_a_slice_of_its_token_and_quoted_only_when_wrapped.patch`
-/// For any token of up to five bytes, [`read`] returns without panicking. A word it answers is a
+/// For any token of up to five bytes, [`Word::read`] returns without panicking. A word it answers is a
 /// slice of the token. A quoted word is the token less its two end bytes, which are the same quote
 /// character, and that quote appears nowhere between them. A bare word is the whole token, and the
 /// token carries no quote byte at all.
@@ -16,7 +16,7 @@ fn a_word_is_a_slice_of_its_token_and_quoted_only_when_wrapped() {
     let length: usize = kani::any();
     kani::assume(length <= LENGTH_BYTES);
     let token = &bytes[..length];
-    let Ok(w) = read(token) else {
+    let Ok(w) = Word::read(token) else {
         return;
     };
     let base = token.as_ptr() as usize;

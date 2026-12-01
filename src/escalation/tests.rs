@@ -21,7 +21,7 @@ fn first_interrupt_is_cooperative_second_is_forcible() {
     assert!(e.is_spent());
     // Spent: further events do nothing.
     assert_eq!(e.on_interrupt(), InterruptAction::None);
-    assert_eq!(e.on_tick(), InterruptAction::None);
+    assert_eq!(e.on_poll(), InterruptAction::None);
 }
 
 #[test]
@@ -32,19 +32,19 @@ fn a_cooperative_signal_times_out_into_a_forcible_teardown() {
     assert_eq!(e.on_interrupt(), InterruptAction::Cooperative);
     // Ticks short of the window do nothing.
     for _ in 0..COOPERATIVE_GRACE_POLLS - 1 {
-        assert_eq!(e.on_tick(), InterruptAction::None);
+        assert_eq!(e.on_poll(), InterruptAction::None);
     }
-    // The last tick of the window escalates.
-    assert_eq!(e.on_tick(), InterruptAction::Forcible);
+    // The last poll of the window escalates.
+    assert_eq!(e.on_poll(), InterruptAction::Forcible);
     assert!(e.is_spent());
 }
 
 #[test]
-fn ticks_before_any_interrupt_do_nothing() {
+fn polls_before_any_interrupt_do_nothing() {
     // No ^C yet: the grace window is not armed, so watching a well-behaved job never escalates.
     let mut e = Escalation::new();
     for _ in 0..COOPERATIVE_GRACE_POLLS * 2 {
-        assert_eq!(e.on_tick(), InterruptAction::None);
+        assert_eq!(e.on_poll(), InterruptAction::None);
     }
     assert!(!e.is_spent());
     // And a first ^C after a long quiet run is still cooperative.

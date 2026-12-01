@@ -31,7 +31,7 @@ fn count_needs_an_integer_argument() {
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::ProgramArgumentRequired)
+        Err(Error::ProgramArgumentRequired)
     );
     // And a token that cannot be an integer is a missing argument, not a file: count's
     // manifest declares no file, so there is no other slot the word could have meant.
@@ -40,7 +40,7 @@ fn count_needs_an_integer_argument() {
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::ProgramArgumentRequired)
+        Err(Error::ProgramArgumentRequired)
     );
 }
 
@@ -55,7 +55,7 @@ fn count_refuses_a_memory_grant_whichever_side_the_flag_is_typed() {
         assert_eq!(r.program, b"count");
         assert_eq!(
             plan(&r, ShellHoldings::default()),
-            Err(Refusal::MemoryGrantForbidden),
+            Err(Error::MemoryGrantForbidden),
             "{}",
             core::str::from_utf8(line).unwrap(),
         );
@@ -69,7 +69,7 @@ fn deplete_needs_its_grant() {
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::MemoryGrantRequired)
+        Err(Error::MemoryGrantRequired)
     );
 }
 
@@ -91,7 +91,7 @@ fn deplete_memory_out_of_range() {
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::MemoryGrantOutOfRange {
+        Err(Error::MemoryGrantOutOfRange {
             minimum: 1,
             maximum: 64
         })
@@ -101,7 +101,7 @@ fn deplete_memory_out_of_range() {
     };
     assert_eq!(
         plan(&r0, ShellHoldings::default()),
-        Err(Refusal::MemoryGrantOutOfRange {
+        Err(Error::MemoryGrantOutOfRange {
             minimum: 1,
             maximum: 64
         })
@@ -134,7 +134,7 @@ fn deplete_takes_no_argument() {
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::ProgramArgumentForbidden)
+        Err(Error::ProgramArgumentForbidden)
     );
 }
 
@@ -145,7 +145,7 @@ fn unknown_program_is_refused_by_name() {
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::NoSuchProgram)
+        Err(Error::NoSuchProgram)
     );
     // A mistyped builtin lands here too, since the first word is a builtin or a program, so the
     // line points at both halves of what the prompt understands.
@@ -167,11 +167,11 @@ fn a_bare_unplaceable_token_is_still_refused() {
     assert_eq!(r.positionals(), [&b"5"[..], &b"extra"[..]]);
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::FileForbidden)
+        Err(Error::FileForbidden)
     );
     // In a shell that DOES hold a directory the answer is identical, which is the point: the
     // manifest decides, not the endowment.
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::FileForbidden));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::FileForbidden));
 }
 
 #[test]
@@ -184,10 +184,10 @@ fn the_manifest_refuses_a_file_to_a_program_that_declares_none() {
     };
     assert_eq!(
         plan_against(&r, rows::HEED, WITH_DIRECTORY),
-        Err(Refusal::FileForbidden),
+        Err(Error::FileForbidden),
     );
     assert_eq!(
-        Refusal::FileForbidden.message(),
+        Error::FileForbidden.message(),
         "takes no file; drop the name"
     );
 }
@@ -202,7 +202,7 @@ fn an_unknown_flag_never_reaches_the_file_position() {
     assert_eq!(r.unexpected, Some(&b"--secret"[..]));
     assert_eq!(
         plan_against(&r, READS_A_FILE, WITH_DIRECTORY),
-        Err(Refusal::Unexpected),
+        Err(Error::Unexpected),
     );
 }
 
@@ -247,7 +247,7 @@ const STAMPS_A_FILE: Manifest = Manifest {
 
 /// The source a line planned for `wc`, which reads a stream and designates it by name: the
 /// simplest per-command grant that carries a position.
-fn wc_source(line: &[u8], shell_holdings: ShellHoldings) -> Result<FileGrant, Refusal> {
+fn wc_source(line: &[u8], shell_holdings: ShellHoldings) -> Result<FileGrant, Error> {
     let CommandLine::Run(r) = parse(line) else {
         panic!("not a run: {line:?}")
     };
@@ -266,7 +266,7 @@ fn a_grant_under_a_mount_point_is_in_the_mounted_tree() {
     assert_eq!(
         (g.side, g.directory, g.name.as_bytes()),
         (
-            navigation::GrantSide::Second,
+            navigation::GrantSide::Mounted,
             navigation::DirectoryPath::root(),
             &b"secret"[..]
         )
@@ -274,7 +274,7 @@ fn a_grant_under_a_mount_point_is_in_the_mounted_tree() {
     let g = wc_source(b"wc /media/x", mounted()).unwrap();
     assert_eq!(
         (g.side, g.directory),
-        (navigation::GrantSide::First, at(&[b"media"]))
+        (navigation::GrantSide::Own, at(&[b"media"]))
     );
 
     // A relative name from inside the mount stays there, and `..` out of it leaves it.
@@ -283,12 +283,12 @@ fn a_grant_under_a_mount_point_is_in_the_mounted_tree() {
     let g = wc_source(b"wc x", shell_holdings).unwrap();
     assert_eq!(
         (g.side, g.directory),
-        (navigation::GrantSide::Second, at(&[b"deep"]))
+        (navigation::GrantSide::Mounted, at(&[b"deep"]))
     );
     let g = wc_source(b"wc ../../x", shell_holdings).unwrap();
     assert_eq!(
         (g.side, g.directory),
-        (navigation::GrantSide::First, at(&[b"media"]))
+        (navigation::GrantSide::Own, at(&[b"media"]))
     );
 
     // The redirection planner is the same resolver.
@@ -296,7 +296,7 @@ fn a_grant_under_a_mount_point_is_in_the_mounted_tree() {
     assert_eq!(
         (g.side, g.directory),
         (
-            navigation::GrantSide::Second,
+            navigation::GrantSide::Mounted,
             navigation::DirectoryPath::root()
         )
     );
@@ -314,12 +314,12 @@ fn a_bound_name_designates_what_it_is_bound_to() {
     let g = wc_source(b"wc /recent/x", shell_holdings).unwrap();
     assert_eq!(
         (g.side, g.directory),
-        (navigation::GrantSide::First, at(&[b"logs", b"2026"]))
+        (navigation::GrantSide::Own, at(&[b"logs", b"2026"]))
     );
     let g = wc_source(b"wc /recent/../y", shell_holdings).unwrap();
     assert_eq!(
         (g.side, g.directory),
-        (navigation::GrantSide::First, at(&[b"logs"]))
+        (navigation::GrantSide::Own, at(&[b"logs"]))
     );
 }
 
@@ -328,18 +328,18 @@ fn a_bound_name_designates_what_it_is_bound_to() {
 #[test]
 fn anchor_consumes_a_bound_name_and_nothing_else() {
     let mut base = navigation::DirectoryPath::root();
-    let p = navigation::path(b"/media/usb/y").unwrap();
+    let p = navigation::Path::parse(b"/media/usb/y").unwrap();
     let rest = mounted().steps_after_start(true, p.steps(), &mut base);
     assert_eq!((base, rest.len()), (navigation::DirectoryPath::root(), 3));
 
     let mut shell_holdings = WITH_DIRECTORY;
     shell_holdings.bind(b"here", at(&[b"x"])).unwrap();
-    let p = navigation::path(b"/here/y").unwrap();
+    let p = navigation::Path::parse(b"/here/y").unwrap();
     let rest = shell_holdings.steps_after_start(true, p.steps(), &mut base);
     assert_eq!((base, rest.len()), (at(&[b"x"]), 1));
 
     shell_holdings.working_directory = at(&[b"deep"]);
-    let p = navigation::path(b"x").unwrap();
+    let p = navigation::Path::parse(b"x").unwrap();
     let rest = shell_holdings.steps_after_start(false, p.steps(), &mut base);
     assert_eq!((base, rest.len()), (at(&[b"deep"]), 1));
 }
@@ -414,7 +414,7 @@ fn positionals_fill_the_manifest_slots_in_the_order_typed() {
     };
     assert_eq!(
         plan_against(&swapped, STAMPS_A_FILE, WITH_DIRECTORY),
-        Err(Refusal::ProgramArgumentRequired),
+        Err(Error::ProgramArgumentRequired),
     );
 }
 
@@ -433,7 +433,7 @@ fn an_argument_and_an_input_stream_compose_by_the_same_fixed_order() {
     assert_eq!(
         e.source,
         Source::File(FileGrant {
-            side: navigation::GrantSide::First,
+            side: navigation::GrantSide::Own,
             directory: navigation::DirectoryPath::root(),
             name: Name::new(b"report.txt").unwrap(),
             writable: false,
@@ -453,7 +453,7 @@ fn an_argument_and_an_input_stream_compose_by_the_same_fixed_order() {
             TAKES_PROGRAM_ARGUMENT_AND_READS,
             WITH_DIRECTORY
         ),
-        Err(Refusal::InputRequired),
+        Err(Error::InputRequired),
     );
 }
 
@@ -466,10 +466,10 @@ fn a_program_endowed_a_file_is_refused_when_the_command_names_none() {
     };
     assert_eq!(
         plan_against(&r, READS_A_FILE, WITH_DIRECTORY),
-        Err(Refusal::FileRequired)
+        Err(Error::FileRequired)
     );
     assert_eq!(
-        Refusal::FileRequired.message(),
+        Error::FileRequired.message(),
         "is granted one file; name it on the line"
     );
 }
@@ -486,9 +486,9 @@ fn a_name_that_cannot_travel_as_a_grant_is_refused_at_the_prompt() {
     for (line, want) in [
         (
             too_long,
-            Refusal::PathNotNameable(crate::navigation::PathRefusal::NotAName),
+            Error::PathNotNameable(crate::navigation::PathError::NotAName),
         ),
-        (b"wc ..", Refusal::FileNotNameable),
+        (b"wc ..", Error::FileNotNameable),
     ] {
         let CommandLine::Run(r) = parse(line) else {
             panic!()
@@ -508,7 +508,7 @@ fn a_name_that_cannot_travel_as_a_grant_is_refused_at_the_prompt() {
     let mut deep = WITH_DIRECTORY;
     assert!(
         deep.working_directory
-            .apply(navigation::path(b"logs").unwrap().steps())
+            .apply(navigation::Path::parse(b"logs").unwrap().steps())
             .is_ok()
     );
     let CommandLine::Run(r) = parse(b"wc /etc/passwd") else {
@@ -528,8 +528,8 @@ fn a_name_that_cannot_travel_as_a_grant_is_refused_at_the_prompt() {
     let refused = plan_against(&r, READS_A_FILE, deep);
     assert_eq!(
         refused,
-        Err(Refusal::PathNotNameable(
-            crate::navigation::PathRefusal::AtYourRoot
+        Err(Error::PathNotNameable(
+            crate::navigation::PathError::AtYourRoot
         ))
     );
     assert!(!refused.unwrap_err().message().contains("denied"));
@@ -545,7 +545,7 @@ fn a_name_is_resolved_against_the_shells_position_at_grant_time() {
     assert!(
         shell_holdings
             .working_directory
-            .apply(navigation::path(b"logs").unwrap().steps())
+            .apply(navigation::Path::parse(b"logs").unwrap().steps())
             .is_ok()
     );
 
@@ -574,7 +574,7 @@ fn a_name_is_resolved_against_the_shells_position_at_grant_time() {
         .unwrap();
     assert_eq!(deeper.name.as_bytes(), b"report.txt");
     assert_eq!(deeper.directory.depth(), 2);
-    assert_eq!(deeper.directory.component(1), b"2026");
+    assert_eq!(deeper.directory.component(1), Some(&b"2026"[..]));
 
     // **And the grant does not follow the shell.** Moving afterwards cannot change what an
     // already-planned grant means, because the grant carries a value and not a pointer to
@@ -594,8 +594,8 @@ fn a_name_is_resolved_against_the_shells_position_at_grant_time() {
     };
     assert_eq!(
         plan_against(&r, READS_A_FILE, WITH_DIRECTORY),
-        Err(Refusal::PathNotNameable(
-            crate::navigation::PathRefusal::AtYourRoot
+        Err(Error::PathNotNameable(
+            crate::navigation::PathError::AtYourRoot
         )),
         "a grant cannot name its way out of the shell's root",
     );
@@ -618,7 +618,7 @@ fn the_no_such_capability_refusal_is_about_what_the_shell_holds() {
     let refused = plan_against(&r, READS_A_FILE, ShellHoldings::default());
     assert_eq!(
         refused,
-        Err(Refusal::NoSuchCapability(CapabilityKind::File)),
+        Err(Error::NoSuchCapability(CapabilityKind::File)),
         "with no directory in hand, it is the capability model's headline refusal",
     );
     assert!(
@@ -632,7 +632,7 @@ fn the_no_such_capability_refusal_is_about_what_the_shell_holds() {
     let CommandLine::Run(named) = parse(b"nosuchprog report.txt") else {
         panic!()
     };
-    assert_eq!(plan(&named, WITH_DIRECTORY), Err(Refusal::NoSuchProgram));
+    assert_eq!(plan(&named, WITH_DIRECTORY), Err(Error::NoSuchProgram));
 }
 
 /// A builtin is not a pipeline stage the planner spawns, because it spawns nothing. The shell
@@ -642,7 +642,7 @@ fn the_no_such_capability_refusal_is_about_what_the_shell_holds() {
 fn a_builtin_is_not_something_the_planner_spawns() {
     assert_eq!(
         plan_line(b"cd logs | wc", WITH_DIRECTORY),
-        Err((0, Refusal::NotAPipelineStage)),
+        Err((0, Error::NotAPipelineStage)),
     );
 }
 
@@ -666,18 +666,18 @@ fn date_takes_nothing_from_the_command_line() {
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::ProgramArgumentForbidden)
+        Err(Error::ProgramArgumentForbidden)
     );
     let CommandLine::Run(r) = parse(b"date report.txt") else {
         panic!()
     };
-    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Refusal::FileForbidden));
+    assert_eq!(plan(&r, WITH_DIRECTORY), Err(Error::FileForbidden));
     let CommandLine::Run(r) = parse(b"date --mem 4") else {
         panic!()
     };
     assert_eq!(
         plan(&r, ShellHoldings::default()),
-        Err(Refusal::MemoryGrantForbidden)
+        Err(Error::MemoryGrantForbidden)
     );
 }
 
@@ -734,7 +734,7 @@ fn a_designation_becomes_one_grant_at_the_current_directory() {
     };
     assert_eq!(
         super::plan_against(&run, rows::SEARCH, &holds_none, &Expansion::designated(d)),
-        Err(Refusal::NoSuchCapability(CapabilityKind::File))
+        Err(Error::NoSuchCapability(CapabilityKind::File))
     );
 }
 
@@ -758,6 +758,6 @@ fn a_designation_under_a_mount_point_is_in_the_mounted_tree() {
     let g = e.directory.expect("n1 was designated");
     assert_eq!(
         (g.side, g.directory),
-        (navigation::GrantSide::Second, at(&[b"nvme0"]))
+        (navigation::GrantSide::Mounted, at(&[b"nvme0"]))
     );
 }

@@ -5,7 +5,7 @@ use super::*;
 
 /// Whether the policy can be in state `e`: before any interrupt it holds nothing; once the job is
 /// asked to stop and until it is torn down, one interrupt is counted and between one and
-/// [`COOPERATIVE_GRACE_POLLS`] ticks of the window are left; a torn down job was asked first.
+/// [`COOPERATIVE_GRACE_POLLS`] polls of the window are left; a torn down job was asked first.
 fn is_reachable(e: &Escalation) -> bool {
     if !e.coop_sent {
         e.interrupts == 0 && !e.done && e.grace_left == 0
@@ -17,11 +17,11 @@ fn is_reachable(e: &Escalation) -> bool {
 }
 
 /// Falsification: replayable `falsifications/escalation.verification.the_first_interrupt_brings_one_teardown_within_the_grace_window.patch`
-/// By induction over sequences of interrupts and ticks of any length: a fresh policy is in a
-/// reachable state, and from any reachable state an interrupt or a tick leads to another. On the
+/// By induction over sequences of interrupts and polls of any length: a fresh policy is in a
+/// reachable state, and from any reachable state an interrupt or a poll leads to another. On the
 /// way, the first interrupt alone asks the job to stop and arms a window of
-/// [`COOPERATIVE_GRACE_POLLS`] ticks; while the window is open, each tick runs it down by one and
-/// the tick that runs it out, or a second interrupt, tears the job down; a teardown comes only
+/// [`COOPERATIVE_GRACE_POLLS`] polls; while the window is open, each poll runs it down by one and
+/// the poll that runs it out, or a second interrupt, tears the job down; a teardown comes only
 /// after the job was asked to stop and before nothing else, so it comes once, within the window.
 /// [`Escalation::is_spent`] turns true exactly with the teardown.
 #[kani::proof]
@@ -39,7 +39,7 @@ fn the_first_interrupt_brings_one_teardown_within_the_grace_window() {
     let action = if interrupt {
         e.on_interrupt()
     } else {
-        e.on_tick()
+        e.on_poll()
     };
     assert!(is_reachable(&e));
     let window_open = before.coop_sent && !before.done;

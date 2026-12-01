@@ -96,7 +96,7 @@ fn a_walk_moves_all_the_way_or_not_at_all() {
 
 /// Falsification: replayable `falsifications/navigation.verification.no_walk_goes_above_your_root.patch`
 /// For any position up to two levels deep and any walk of up to three valid steps, a walk that
-/// would pass above the root is refused as [`PathRefusal::AtYourRoot`], and every other walk lands
+/// would pass above the root is refused as [`PathError::AtYourRoot`], and every other walk lands
 /// at the depth its steps count to. There is no level above the root to reach, and no `..` is
 /// silently ignored.
 #[kani::proof]
@@ -119,7 +119,7 @@ fn no_walk_goes_above_your_root() {
         let result = here.apply(steps);
         if above {
             kani::cover!(true, "a walk past the root");
-            assert_eq!(result, Err(PathRefusal::AtYourRoot));
+            assert_eq!(result, Err(PathError::AtYourRoot));
         } else {
             assert_eq!(result, Ok(()));
             assert_eq!(here.depth() as isize, depth);

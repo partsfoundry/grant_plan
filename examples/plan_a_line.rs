@@ -13,7 +13,7 @@ use grant_contract::{
 };
 use grant_plan::expansion::Expansion;
 use grant_plan::{
-    CommandLine, Endowment, Refusal, ShellHoldings, Streams, input_file_grant, line,
+    CommandLine, Endowment, Error, ShellHoldings, Streams, input_file_grant, line,
     output_file_grant, parse, plan_against_with_streams,
 };
 
@@ -49,29 +49,25 @@ const COUNT: Manifest = Manifest {
 
 /// Plan every stage of `text`, or answer the first refusal. The caller resolves a program's name
 /// to its manifest; here the only name is `count`.
-fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Refusal> {
+fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Error> {
     let split = line::split(text)?;
     let output = split
-        .output
+        .output()
         .map(|name| output_file_grant(name, &holdings))
         .transpose()?;
     let input = split
-        .input
+        .input()
         .map(|name| input_file_grant(name, &holdings))
         .transpose()?;
     let mut plans = Vec::new();
     for (i, stage) in split.stages().iter().enumerate() {
         let CommandLine::Run(run) = parse(stage) else {
-            return Err(Refusal::NotAPipelineStage);
+            return Err(Error::NotAPipelineStage);
         };
-        if run.program != b"count" {
-            return Err(Refusal::NoSuchProgram);
+        if run.program() != b"count" {
+            return Err(Error::NoSuchProgram);
         }
-        let streams = Streams {
-            sink: split.stage_sink(i, output),
-            source: split.stage_source(i, input),
-            diagnostics: None,
-        };
+        let streams = Streams::new(split.stage_sink(i, output), split.stage_source(i, input));
         plans.push(plan_against_with_streams(
             &run,
             COUNT,
@@ -85,10 +81,7 @@ fn plan_line(text: &[u8], holdings: ShellHoldings) -> Result<Vec<Endowment>, Ref
 
 fn main() {
     // A shell that holds a directory to grant from, standing at its root.
-    let holdings = ShellHoldings {
-        directory: true,
-        ..ShellHoldings::default()
-    };
+    let holdings = ShellHoldings::with_directory();
     let typed: Vec<String> = std::env::args().skip(1).collect();
     let lines: Vec<String> = if typed.is_empty() {
         vec![

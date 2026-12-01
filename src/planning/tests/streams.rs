@@ -84,13 +84,13 @@ fn a_pipeline_wires_its_joints_and_only_its_ends_touch_a_file() {
 fn a_reader_with_nothing_to_read_is_refused_at_the_prompt() {
     assert_eq!(
         plan_line(b"wc", WITH_DIRECTORY),
-        Err((0, Refusal::InputRequired))
+        Err((0, Error::InputRequired))
     );
     // And the three ways to give it one all satisfy it.
     assert!(plan_line(b"wc report.txt", WITH_DIRECTORY).is_ok());
     assert!(plan_line(b"wc < report.txt", WITH_DIRECTORY).is_ok());
     assert!(plan_line(b"date | wc", WITH_DIRECTORY).is_ok());
-    let msg = Refusal::InputRequired.message();
+    let msg = Error::InputRequired.message();
     assert!(msg.contains("name a file"), "{msg}");
 }
 
@@ -116,7 +116,7 @@ fn naming_a_file_to_a_reader_is_the_operator_left_out() {
     // capability table.
     assert_eq!(
         plan_line(b"wc report.txt", ShellHoldings::default()),
-        Err((0, Refusal::NoSuchCapability(CapabilityKind::File))),
+        Err((0, Error::NoSuchCapability(CapabilityKind::File))),
     );
 }
 
@@ -141,11 +141,11 @@ fn an_input_named_twice_is_refused_rather_than_one_of_them_ignored() {
 fn a_program_that_reads_nothing_is_refused_an_input() {
     assert_eq!(
         plan_line(b"date < report.txt", WITH_DIRECTORY),
-        Err((0, Refusal::InputForbidden)),
+        Err((0, Error::InputForbidden)),
     );
     assert_eq!(
         plan_line(b"date | date", WITH_DIRECTORY),
-        Err((1, Refusal::InputForbidden)),
+        Err((1, Error::InputForbidden)),
     );
 }
 
@@ -156,17 +156,17 @@ fn a_program_that_reads_nothing_is_refused_an_input() {
 fn only_a_byte_stream_can_be_redirected() {
     assert_eq!(
         plan_line(b"count 9 > out.txt", WITH_DIRECTORY),
-        Err((0, Refusal::NotAByteStream)),
+        Err((0, Error::NotAByteStream)),
     );
     assert_eq!(
         plan_line(b"count 9 | wc", WITH_DIRECTORY),
-        Err((0, Refusal::NotAByteStream)),
+        Err((0, Error::NotAByteStream)),
     );
     // The interrupt demonstrators hold no output capability at all, which is the third case and
     // reaches the same refusal from the other side.
     assert_eq!(
         plan_line(b"heed | wc", WITH_DIRECTORY),
-        Err((0, Refusal::NotAByteStream)),
+        Err((0, Error::NotAByteStream)),
     );
     // A `Bytes` program in the same position is fine, so the refusal is about the declaration
     // and not about the operator.
@@ -196,14 +196,14 @@ fn a_diagnostic_redirection_binds_to_a_declaration_and_refuses_without_one() {
     // And the refusal, which is the truthful one rather than a permission.
     assert_eq!(
         plan_line(b"wc gate.txt 2> err.txt", WITH_DIRECTORY),
-        Err((0, Refusal::NoDiagnosticStream)),
+        Err((0, Error::NoDiagnosticStream)),
     );
-    let msg = Refusal::NoDiagnosticStream.message();
+    let msg = Error::NoDiagnosticStream.message();
     assert!(msg.contains("declares no second output"), "{msg}");
     // A program with no byte stream at all reaches it too, from the other side.
     assert_eq!(
         plan_line(b"count 9 2> err.txt", WITH_DIRECTORY),
-        Err((0, Refusal::NoDiagnosticStream)),
+        Err((0, Error::NoDiagnosticStream)),
     );
 }
 
@@ -300,7 +300,7 @@ fn a_missing_argument_is_reported_before_a_missing_byte_stream() {
     // `count` needs an integer AND has no bytes to redirect. Both are true; one is printed.
     assert_eq!(
         plan_line(b"count > out.txt", WITH_DIRECTORY),
-        Err((0, Refusal::ProgramArgumentRequired)),
+        Err((0, Error::ProgramArgumentRequired)),
     );
 }
 
@@ -310,7 +310,7 @@ fn a_missing_argument_is_reported_before_a_missing_byte_stream() {
 fn a_redirection_needs_a_directory_to_resolve_against() {
     assert_eq!(
         plan_line(b"date > report.txt", ShellHoldings::default()),
-        Err((0, Refusal::NoSuchCapability(CapabilityKind::File))),
+        Err((0, Error::NoSuchCapability(CapabilityKind::File))),
     );
     // A pipeline with no file on it needs no directory at all, which is what makes `date | wc`
     // runnable in a shell that holds nothing but a spawn channel.
@@ -323,7 +323,7 @@ fn a_redirection_needs_a_directory_to_resolve_against() {
 fn a_redirection_resolves_its_leading_path() {
     let mut deeper = navigation::DirectoryPath::root();
     deeper
-        .apply(navigation::path(b"logs").unwrap().steps())
+        .apply(navigation::Path::parse(b"logs").unwrap().steps())
         .unwrap();
     let shell_holdings = ShellHoldings {
         directory: true,
@@ -443,7 +443,7 @@ fn plan_as(m: Manifest, text: &[u8], streams: Streams) -> Endowment {
 fn writing_while_reading_is_a_declaration_the_plan_carries() {
     let streams = Streams {
         source: line::Source::File(FileGrant {
-            side: navigation::GrantSide::First,
+            side: navigation::GrantSide::Own,
             directory: navigation::DirectoryPath::root(),
             name: Name::new(b"page.md").unwrap(),
             writable: false,
@@ -464,7 +464,7 @@ fn writing_while_reading_is_a_declaration_the_plan_carries() {
 fn a_chain_this_shell_feeds_needs_one_stage_that_reads_to_the_end() {
     let src = Streams {
         source: line::Source::File(FileGrant {
-            side: navigation::GrantSide::First,
+            side: navigation::GrantSide::Own,
             directory: navigation::DirectoryPath::root(),
             name: Name::new(b"page.md").unwrap(),
             writable: false,
@@ -500,7 +500,7 @@ fn a_chain_this_shell_feeds_needs_one_stage_that_reads_to_the_end() {
     let to_file = Streams {
         sink: line::Sink::File(
             FileGrant {
-                side: navigation::GrantSide::First,
+                side: navigation::GrantSide::Own,
                 directory: navigation::DirectoryPath::root(),
                 name: Name::new(b"out.txt").unwrap(),
                 writable: true,
@@ -512,7 +512,7 @@ fn a_chain_this_shell_feeds_needs_one_stage_that_reads_to_the_end() {
     let renderer_to_file = plan_as(RENDERS_AS_IT_READS, b"wc", to_file);
     assert_eq!(
         check_chain(true, &[Some(renderer_to_file)]),
-        Err(Refusal::NoReaderStage),
+        Err(Error::NoReaderStage),
     );
 }
 
@@ -521,8 +521,28 @@ fn a_chain_this_shell_feeds_needs_one_stage_that_reads_to_the_end() {
 #[test]
 fn the_both_ends_refusal_names_the_fix() {
     assert!(
-        Refusal::NoReaderStage
+        Error::NoReaderStage
             .message()
             .contains("give it a reader that is not this shell"),
     );
+}
+
+/// Each setter on [`Streams`] changes its own stream and leaves the other two as they were, and a
+/// new pair has no `2>` until one is recorded.
+#[test]
+fn each_stream_setter_changes_its_own_stream() {
+    let (filed, _) = plan_line(b"date > report.txt", WITH_DIRECTORY).unwrap();
+    let line::Sink::File(file, mode) = filed[0].unwrap().sink else {
+        panic!("`>` names a file")
+    };
+    let mut streams = Streams::new(line::Sink::Pipe, line::Source::Pipe);
+    assert_eq!(streams.diagnostics(), None);
+    streams.set_source(line::Source::File(file));
+    assert_eq!(streams.source(), line::Source::File(file));
+    streams.set_diagnostics(Some((file, mode)));
+    assert_eq!(streams.diagnostics(), Some((file, mode)));
+    assert_eq!(streams.source(), line::Source::File(file));
+    assert_eq!(streams.sink(), line::Sink::Pipe);
+    streams.set_diagnostics(None);
+    assert_eq!(streams.diagnostics(), None);
 }
