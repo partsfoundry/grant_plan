@@ -11,7 +11,7 @@ sentence beside it.
   `TwoRoots::resolve` and `Bindings::lookup` remain.
 - Rebuilt the refusal message lookup so the compiler proves it covers every scoped-block refusal,
   with no unreachable arm. The messages are unchanged.
-- Pinned `byte_glob` to its current main (f4ebfe6), 15 commits newer than before.
+- Pinned `byte_glob` to its `v0.1.0-pre.1` tag (0df4760).
 
 ## BUGS
 
