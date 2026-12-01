@@ -10,21 +10,23 @@
 use crate::Refusal;
 use crate::navigation::{self, Step};
 
-/// The longest name a grant can carry, which is [`crate::MAXIMUM_FILE_NAME_BYTES`].
+/// The longest name a grant can carry, which is [`crate::MAXIMUM_FILE_NAME_BYTES`], as is
+/// [`navigation::MAXIMUM_NAME_BYTES`]: one limit, named here for the module that reads it.
 pub const MAXIMUM_NAME_BYTES: usize = crate::MAXIMUM_FILE_NAME_BYTES;
 
 /// **The most names one expansion may grant**: Unix's `ARG_MAX` as a capability limit. The set
 /// travels by value in a frame the caretaker keeps whole and through four frames of the shell's
-/// stack, and sixteen ran the shell off its stack. It matches
-/// `file_system_contract::nameset::MAXIMUM_NAMES`, pinned by a host test. Exceeding it is
+/// stack, and sixteen run a small stack out. It matches
+/// `file_system_contract::nameset::MAXIMUM_NAMES`, and a caller that links both pins the two together
+/// in its own tests. Exceeding it is
 /// [`Refusal::TooManyNames`] at the prompt, never a truncation.
 pub const MAXIMUM_NAMES: usize = 8;
 
 /// **The most bytes of name one expansion may grant, all its names together**, for
 /// [`MAXIMUM_NAMES`]'s reason: a [`NameSet`] is copied through the shell's deepest frames, so it
 /// holds its names packed in this many bytes rather than [`MAXIMUM_NAMES`] slots of
-/// [`MAXIMUM_NAME_BYTES`] each. It matches `file_system_contract::nameset::MAXIMUM_NAME_SET_BYTES`, pinned by a host
-/// test, and exceeding it is the same [`Refusal::TooManyNames`].
+/// [`MAXIMUM_NAME_BYTES`] each. It matches `file_system_contract::nameset::MAXIMUM_NAME_SET_BYTES`, pinned the same way,
+/// and exceeding it is the same [`Refusal::TooManyNames`].
 pub const MAXIMUM_NAME_SET_BYTES: usize = 512;
 
 // `NameSet::ends` holds offsets into the packed bytes as `u16`, and `Name` holds its length as a `u8`.
@@ -32,7 +34,7 @@ const _: () = assert!(MAXIMUM_NAME_SET_BYTES <= u16::MAX as usize);
 const _: () = assert!(MAXIMUM_NAME_BYTES <= u8::MAX as usize);
 
 /// One name, owned. See the module note: a name a pattern produced is not a slice of the line.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Name {
     bytes: [u8; MAXIMUM_NAME_BYTES],
     length_bytes: u8,
@@ -74,7 +76,7 @@ impl Name {
 /// **A name was refused because the set is full or cannot hold it**: by count, by bytes, because
 /// the name cannot travel in a grant, or because the set already holds it. It carries no detail, as
 /// the caller turns it into the refusal that suits the line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NameSetFull;
 
 /// **The namespace a grant designates**: one name for a plain token, the matched names for a
@@ -87,7 +89,7 @@ pub struct NameSetFull;
 ///
 /// Each name carries what the directory said it was, because the caretaker answers `READDIR` from
 /// the set itself (`file_system_contract::nameset`), and because a listing is a rendering of authority.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NameSet {
     /// The names, packed end to end in order: name `i` is `bytes[start(i)..ends[i]]`. Packed rather
     /// than [`MAXIMUM_NAMES`] slots of [`MAXIMUM_NAME_BYTES`], because this is copied by value through
@@ -166,6 +168,12 @@ impl NameSet {
     /// Add a name. [`NameSetFull`] if the set is full, by count or by bytes, or the name cannot
     /// travel in a grant or is already held; the caller must turn that into a refusal rather than
     /// carrying on with a smaller set.
+    ///
+    /// # Errors
+    ///
+    /// [`NameSetFull`] when the set holds [`MAXIMUM_NAMES`] names already, the name would take it
+    /// past [`MAXIMUM_NAME_SET_BYTES`], the name is held already, or it is not a file name
+    /// ([`crate::is_valid_file_name`]). The set stays as it was.
     pub fn try_push(&mut self, name: &[u8], is_directory: bool) -> Result<(), NameSetFull> {
         if !crate::is_valid_file_name(name) || self.contains(name) || !self.has_room_for(name.len())
         {
@@ -199,11 +207,13 @@ impl NameSet {
     }
 
     /// Whether the set holds no names.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.n == 0
     }
 
     /// Whether the set holds exactly `name`.
+    #[must_use]
     pub fn contains(&self, name: &[u8]) -> bool {
         self.iter().any(|(n, _)| n == name)
     }
@@ -228,7 +238,7 @@ impl NameSet {
             if self.has_room_for(name.len()) {
                 break;
             }
-            self.n -= 1;
+            self.drop_last();
             kept_all = false;
         }
         if !self.has_room_for(name.len()) {
@@ -237,6 +247,17 @@ impl NameSet {
         }
         self.insert(at, name, is_directory);
         kept_all
+    }
+
+    /// Drop the last name, zeroing its bytes and its slots, so two sets holding the same names
+    /// compare equal however they were built.
+    fn drop_last(&mut self) {
+        let last = self.n - 1;
+        let start = self.start(last);
+        self.bytes[start..self.ends[last] as usize].fill(0);
+        self.ends[last] = 0;
+        self.is_directory[last] = false;
+        self.n = last;
     }
 
     /// The **last** name in the set, which is a batch's watermark: the exclusive lower bound the
@@ -268,6 +289,21 @@ impl NameSet {
 /// every entry; this decides membership and refuses at the two edges. Keeping it a fed collector
 /// rather than a function over a slice is what lets the shell read a directory in rounds out of one
 /// reused page without ever holding the whole listing.
+///
+/// # Examples
+///
+/// ```
+/// use grant_plan::expansion::Expander;
+///
+/// let mut expander = Expander::new(b"*.txt");
+/// for (name, is_directory) in [(&b"a.txt"[..], false), (b"notes", true), (b"b.txt", false)] {
+///     expander.offer(name, is_directory);
+/// }
+/// let names = expander.finish()?;
+/// assert!(names.iter().map(|(name, _)| name).eq([&b"a.txt"[..], b"b.txt"]));
+/// # Ok::<(), grant_plan::Refusal>(())
+/// ```
+#[derive(Debug)]
 pub struct Expander<'a> {
     pattern: &'a [u8],
     set: NameSet,
@@ -290,13 +326,13 @@ pub struct Expander<'a> {
 ///
 /// The resume point is a **name**, not a directory cursor, which `rm` taking names away would
 /// shift. A name is stable under removal and insertion, so "the smallest matches strictly greater
-/// than this" terminates whatever the command does to what it was handed, and the shell, whose
-/// heap is capped at 32 KiB, never materializes a whole match.
+/// than this" terminates whatever the command does to what it was handed, and a caller with a
+/// small fixed heap never materializes a whole match.
 ///
 /// [`Resume::After`] holds a whole [`Name`], up to 252 bytes, and a `Box` is not an option in a
 /// crate with no allocator; there is one of these per sweep.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum Resume {
     #[default]
     /// Begin from the first name in byte order.
@@ -311,7 +347,7 @@ pub enum Resume {
 /// `more` is what makes a sweep terminate without anyone counting: the shell asks for a batch, runs
 /// it, and asks again from [`NameSet::last`] until a batch says there is nothing after it. Nobody
 /// ever holds the whole match, which is the point rather than an accident of the implementation.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Batch {
     /// The names of this batch, in byte order.
     pub names: NameSet,
@@ -403,6 +439,11 @@ impl<'a> Expander<'a> {
     /// refuses `*` in a name, so passing the pattern through would build a grant for a name nobody
     /// has, which a later file called `*.rs` would make live; and an empty expansion is an empty
     /// grant.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::NoMatch`] when nothing matched, and the refusal of a match the set could not take:
+    /// [`Refusal::TooManyNames`] or [`Refusal::MatchNotNameable`].
     pub fn finish(self) -> Result<NameSet, Refusal> {
         debug_assert!(
             self.resume.is_none(),
@@ -424,6 +465,11 @@ impl<'a> Expander<'a> {
     /// as an unbatched one is; a later batch coming back empty means the sweep is over, which is a
     /// normal ending rather than a line that designated nothing. Getting this backwards would print
     /// "no name here matches that pattern" at the *end* of a successful sweep.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::NoMatch`] when the first batch of a sweep is empty, and
+    /// [`Refusal::MatchNotNameable`] for a match that cannot travel in a grant.
     pub fn finish_batch(self) -> Result<Batch, Refusal> {
         debug_assert!(
             self.resume.is_some(),
@@ -461,10 +507,15 @@ impl Batch {
 /// `logs/*.txt` is a pattern over the names in `logs`; `*/report.txt` is not something this system
 /// can answer, and the reason is not a limitation of the matcher:
 /// descending into a directory means **holding a capability for it**, so a pattern that selects
-/// directories to walk is asking an authority question, and hiding one inside a string matcher is
-/// the exact mistake this OS exists to not make.
+/// directories to walk is asking an authority question, and hiding one inside a string matcher would
+/// let a pattern walk into directories no one granted.
 ///
 /// A token ending in `..` designates a directory rather than a name, so there is no pattern in it.
+///
+/// # Errors
+///
+/// [`Refusal::PatternInPath`] for a pattern in any component but the last, and the refusal
+/// [`navigation::path`] answers for a token that is not a path, as the planner prints it.
 pub fn last_component_has_magic(token: &[u8]) -> Result<bool, Refusal> {
     let parsed = navigation::path(token).map_err(crate::nav_refusal)?;
     let steps = parsed.steps();
@@ -492,7 +543,7 @@ pub fn last_component_has_magic(token: &[u8]) -> Result<bool, Refusal> {
 /// create ([`crate::WordGrant::Create`]) each word that names nothing yet. **Here**: a word that is
 /// `.`: to search here you type `rg pattern .`. Neither:
 /// the line designated nothing and grants nothing.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Designation {
     names: NameSet,
     here: bool,
@@ -510,6 +561,11 @@ impl Designation {
     /// Add a name found here, or one the program may create. A full set is
     /// [`Refusal::TooManyNames`], and a name that cannot travel in a grant
     /// [`Refusal::MatchNotNameable`], rather than a smaller grant than the line said.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::MatchNotNameable`] for a name that cannot travel in a grant, and
+    /// [`Refusal::TooManyNames`] when the set is full. The designation stays as it was.
     pub fn try_add_name(&mut self, name: &[u8], is_directory: bool) -> Result<(), Refusal> {
         if self.names.contains(name) {
             return Ok(());
@@ -535,11 +591,13 @@ impl Designation {
     }
 
     /// Whether the current directory itself was designated, which subsumes every name.
+    #[must_use]
     pub fn is_here(&self) -> bool {
         self.here
     }
 
     /// Whether the line designated nothing.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         !self.here && self.names.is_empty()
     }
@@ -552,14 +610,14 @@ impl Designation {
 /// the pattern, since the endowment is the set; this is that argument, and the positional index is
 /// carried so the placement stays explicit rather than being inferred from which slot happens to
 /// want a name.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Expansion {
     at: Option<usize>,
     names: NameSet,
     /// `Some(here)` when this is a [`Designation`] rather than an expansion, whose names are
     /// `names`. One `NameSet` shared by both rather than a second one beside it, because an
-    /// `Expansion` is copied through the shell's deepest frames by value, and a second set there
-    /// overflowed its stack at `package install` (CI, 2026-09-27).
+    /// `Expansion` is copied through the shell's deepest frames by value, and a second set there is
+    /// enough to overflow a small stack.
     words: Option<bool>,
 }
 
@@ -574,7 +632,7 @@ impl Expansion {
     }
 
     /// **What a line's words designate, for a program that hears words**. No
-    /// positional is expanded on such a line, so this and [`Expansion::at`] never meet.
+    /// positional is expanded on such a line, so this and [`Expansion::new`] never meet.
     pub const fn designated(words: Designation) -> Self {
         Expansion {
             at: None,
@@ -706,8 +764,36 @@ mod tests {
         );
     }
 
+    /// A batch in which a short name displaced a long one holds exactly what a set built name by
+    /// name holds, so the two compare equal.
+    #[test]
+    fn a_batch_built_by_displacement_equals_the_same_names_pushed() {
+        let long = [b'z'; 200];
+        let mut batch = Expander::batch(b"*", Resume::Start);
+        batch.offer(&long, false);
+        for name in [&b"b"[..], b"c", b"d", b"e", b"f", b"g", b"h"] {
+            batch.offer(name, true);
+        }
+        // The ninth match sorts before the long name and displaces it.
+        batch.offer(b"a", false);
+        let batch = batch.finish_batch().unwrap();
+        let mut pushed = NameSet::empty();
+        pushed.try_push(b"a", false).unwrap();
+        for name in [&b"b"[..], b"c", b"d", b"e", b"f", b"g", b"h"] {
+            pushed.try_push(name, true).unwrap();
+        }
+        assert_eq!(batch.names, pushed);
+    }
+
+    /// A name the planner refuses typed in full is refused when a pattern matches it, too.
+    #[test]
+    fn a_match_the_planner_would_refuse_typed_is_refused() {
+        let listing: [(&[u8], bool); 2] = [(b"a:b", false), (b"ab", false)];
+        assert_eq!(expand(b"a*", &listing), Err(Refusal::MatchNotNameable));
+    }
+
     /// A listing that offered `.` and `..` would hand `.*` a parent's authority, so the line
-    /// refuses rather than grant either. No listing in this tree carries them.
+    /// refuses rather than grant either. A listing that leaves them out never meets this.
     #[test]
     fn dot_and_dot_dot_in_a_listing_refuse_rather_than_grant() {
         let listing: [(&[u8], bool); 3] = [(b".", true), (b"..", true), (b".config", false)];

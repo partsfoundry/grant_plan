@@ -5,7 +5,7 @@
 // ---- the two-tier interrupt escalation policy ----
 
 /// What the shell should do this step of watching a foreground job for `^C`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum InterruptAction {
     /// Nothing this step.
     None,
@@ -31,7 +31,23 @@ pub const COOPERATIVE_GRACE_POLLS: u32 = 200;
 /// the job to stop ([`InterruptAction::Cooperative`]); a second `^C`, or the grace window elapsing with no
 /// clean exit, tears it down ([`InterruptAction::Forcible`]). After a forcible decision the machine is spent
 /// and returns [`InterruptAction::None`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// # Examples
+///
+/// ```
+/// use grant_plan::{COOPERATIVE_GRACE_POLLS, Escalation, InterruptAction};
+///
+/// let mut escalation = Escalation::new();
+/// assert_eq!(escalation.on_tick(), InterruptAction::None, "no ^C yet");
+/// assert_eq!(escalation.on_interrupt(), InterruptAction::Cooperative);
+/// // The job ignores the request: the grace window runs out and the shell tears it down.
+/// for _ in 1..COOPERATIVE_GRACE_POLLS {
+///     assert_eq!(escalation.on_tick(), InterruptAction::None);
+/// }
+/// assert_eq!(escalation.on_tick(), InterruptAction::Forcible);
+/// assert!(escalation.is_spent());
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Escalation {
     interrupts: u32,
     grace_left: u32,
@@ -84,6 +100,7 @@ impl Escalation {
     }
 
     /// Whether the policy has reached a forcible teardown (the shell stops watching after this).
+    #[must_use]
     pub fn is_spent(&self) -> bool {
         self.done
     }

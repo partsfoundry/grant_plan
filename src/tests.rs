@@ -10,6 +10,23 @@ fn a_file_name_is_valid_up_to_the_grant_name_limit() {
     assert!(!is_valid_file_name(b""));
 }
 
+/// One rule for a name: the bytes a file system server refuses are refused in a name a pattern
+/// matched and in a path component typed in full alike.
+#[test]
+fn a_name_and_a_path_component_follow_one_rule() {
+    for name in [&b"a:b"[..], b"a\0b", b"a/b", b"a\\b", b".", b"..", b""] {
+        assert!(!is_valid_file_name(name), "{name:?} is a name");
+        assert!(
+            !navigation::is_valid_component(name),
+            "{name:?} is a component"
+        );
+        assert!(expansion::Name::new(name).is_none(), "{name:?} travels");
+    }
+    for name in [&b"a.b"[..], b"a-b", b"a b"] {
+        assert!(is_valid_file_name(name) && navigation::is_valid_component(name));
+    }
+}
+
 #[test]
 fn parse_u64_rejects_junk() {
     assert_eq!(parse_u64(b"123"), Some(123));

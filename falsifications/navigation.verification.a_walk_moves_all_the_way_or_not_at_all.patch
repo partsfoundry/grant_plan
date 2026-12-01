@@ -7,11 +7,19 @@ Expected to fail: the harness's `assert!(is_same_position(&here, &before))` on a
 diff --git a/src/navigation.rs b/src/navigation.rs
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
-@@ -358,6 +358,7 @@
-                 }
-                 Step::Down(name) => {
-                     if !is_valid_component(name) {
-+                        *self = next;
-                         return Err(PathRefusal::NotAName);
-                     }
-                     if next.depth == MAXIMUM_DEPTH {
+@@ -376,7 +376,14 @@
+         for step in steps {
+             match step {
+                 Step::Up => next.ascend()?,
+-                Step::Down(name) => next.descend(name)?,
++                Step::Down(name) => {
++                    if let Err(refusal) = next.descend(name) {
++                        if refusal == PathRefusal::NotAName {
++                            *self = next;
++                        }
++                        return Err(refusal);
++                    }
++                }
+             }
+         }
+         *self = next;

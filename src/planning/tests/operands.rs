@@ -258,7 +258,7 @@ fn a_directory_grant_is_fixed_where_it_was_planned() {
     let g = plan(&r, shell_holdings).unwrap().directory.unwrap();
     assert_eq!(g.directory.depth(), 1);
     assert_eq!(g.directory.component(0), b"logs");
-    shell_holdings.working_directory.ascend();
+    shell_holdings.working_directory.ascend().unwrap();
     assert_eq!(g.directory.depth(), 1, "the grant followed the shell");
 }
 
@@ -470,7 +470,7 @@ fn a_pattern_is_resolved_where_the_shell_was_standing() {
     assert_eq!(g.directory.component(0), b"logs");
     assert_eq!(g.directory.component(1), b"2026");
     assert!(g.subtree, "-r still widens a set grant");
-    shell_holdings.working_directory.ascend();
+    shell_holdings.working_directory.ascend().unwrap();
     assert_eq!(g.directory.depth(), 2, "the grant followed the shell");
 }
 

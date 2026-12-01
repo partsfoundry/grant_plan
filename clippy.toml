@@ -1,0 +1,2 @@
+# The README is the crate page, and its title is the package name as plain text.
+doc-valid-idents = ["grant_plan", ".."]

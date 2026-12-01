@@ -567,7 +567,7 @@ fn a_name_is_resolved_against_the_shells_position_at_grant_time() {
     // **And the grant does not follow the shell.** Moving afterwards cannot change what an
     // already-planned grant means, because the grant carries a value and not a pointer to
     // wherever the shell happens to be next. This is the whole of "the child cannot re-resolve".
-    shell_holdings.working_directory.ascend();
+    shell_holdings.working_directory.ascend().unwrap();
     assert_eq!(
         here.directory.depth(),
         1,

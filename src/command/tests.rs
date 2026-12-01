@@ -134,7 +134,7 @@ fn holdings_bind_surfaces_the_bind_tables_own_refusals() {
 #[test]
 fn a_second_tree_remembers_where_it_is_mounted() {
     let mut at = navigation::DirectoryPath::root();
-    assert!(at.descend(b"second"));
+    assert!(at.descend(b"second").is_ok());
     let second = MountedTree::mounted_at(at).expect("not the root");
     assert_eq!(second.mount_point(), at);
     assert!(MountedTree::mounted_at(navigation::DirectoryPath::root()).is_none());

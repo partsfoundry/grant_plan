@@ -1,19 +1,6 @@
-//! **`grant_plan`: the grant-expression logic of a capability shell**.
-//!
-//! On this shell's command line *designation is authorization* (Mark Miller's principle): naming
-//! a resource in a command is how you grant it. The crate performs no input or output and makes no
-//! system call.
-//! [`parse`] turns a line of bytes into a [`CommandLine`]. For a program invocation, [`plan_against`]
-//! places its tokens into the slots a program's [`Manifest`] declares and yields an [`Endowment`],
-//! exactly what to grant the child, or a typed [`Refusal`] the shell prints at the prompt. The
-//! manifest is the caller's to supply: this crate knows no program, and the declarations it plans
-//! against are `grant_contract`'s.
-
+#![doc = include_str!("../README.md")]
 #![no_std]
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-struct ReadmeExample;
+#![forbid(unsafe_code)]
 
 pub mod expansion;
 pub mod line;

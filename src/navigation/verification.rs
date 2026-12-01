@@ -34,7 +34,7 @@ fn for_any_walk(walks: &Walks<'_>, check: &dyn Fn(DirectoryPath, &[Step<'static>
             extend(here, &mut steps, 0, walks, check);
             return;
         }
-        assert!(here.descend(b"bc"));
+        assert!(here.descend(b"bc").is_ok());
     }
     extend(here, &mut steps, 0, walks, check);
 }

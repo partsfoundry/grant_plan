@@ -5,9 +5,13 @@ use super::*;
 
 /// The longest file name the shell can name and grant. Duplicated from
 /// `file_system_contract::grant::MAXIMUM_NAME_BYTES` rather than imported, because `grant_plan` is the
-/// shell's parser and must not depend on the filesystem contract to check a command line; the pair
-/// is pinned by a consumer that links both, so a change to one without the other fails on the
-/// host in milliseconds.
+/// shell's parser and must not depend on the filesystem contract to check a command line; a
+/// consumer that links both pins the pair together, so a change to one without the other fails
+/// on the host in milliseconds.
+///
+/// One limit under three names: [`expansion::MAXIMUM_NAME_BYTES`](crate::expansion::MAXIMUM_NAME_BYTES)
+/// and [`navigation::MAXIMUM_NAME_BYTES`](crate::navigation::MAXIMUM_NAME_BYTES) are this
+/// constant, each named for the module that reads it.
 pub const MAXIMUM_FILE_NAME_BYTES: usize = 252;
 
 /// **The longest name two `START` argument words carry**: sixteen bytes, duplicated from
@@ -16,16 +20,23 @@ pub const MAXIMUM_FILE_NAME_BYTES: usize = 252;
 /// the name `vouch` records.
 pub const MAXIMUM_WORDS_NAME_BYTES: usize = 16;
 
-/// Whether a designated name can travel as a grant at all. A name is a single component, the same
-/// rule the filesystem server enforces: a path is not something this shell can express,
-/// because there is no namespace here to walk.
+/// **Whether a name can travel as a grant at all**: the one rule for a name in this crate, which
+/// [`navigation::is_valid_component`](crate::navigation::is_valid_component) applies to each
+/// component of a path, so a name a pattern matched and the same name typed in full are held to the
+/// same rule.
+///
+/// A name is one component of at most [`MAXIMUM_FILE_NAME_BYTES`] bytes. It is not empty, not `.`
+/// or `..`, and holds no `/`, `\`, `:` or zero byte. These are the bytes a file system server
+/// refuses in a name, so the shell refuses them at the prompt rather than send a request it knows
+/// will fail.
+#[must_use]
 pub fn is_valid_file_name(name: &[u8]) -> bool {
-    // One pass for both separators: `contains` searches with memchr, too costly for the proofs.
+    // One pass for every refused byte: `contains` searches with memchr, too costly for the proofs.
     !name.is_empty()
         && name.len() <= MAXIMUM_FILE_NAME_BYTES
         && name != b"."
         && name != b".."
-        && !name.iter().any(|&b| b == b'/' || b == b'\\')
+        && !name.iter().any(|&b| matches!(b, b'/' | b'\\' | b':' | 0))
 }
 
 /// Split off the first whitespace-delimited word; return `(word, rest)` where `rest` keeps its

@@ -18,7 +18,7 @@ use crate::{
 ///
 /// It is a pair rather than two arguments because the two are one question asked in two directions,
 /// and because a stage in the middle of a pipeline has both.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Streams {
     /// Where the program's standard output goes.
     pub sink: Sink,
@@ -46,6 +46,55 @@ pub struct Streams {
 /// The holdings, the expansion and the streams arrive by reference: each is a kilobyte or more on a
 /// `no_std` stack, and the size test in this crate pins them. Taking them by reference is
 /// provisional until the release review.
+///
+/// # Errors
+///
+/// The refusals of [`plan_against_with_streams`], with no operators on the line.
+///
+/// # Examples
+///
+/// `rm *.log`, where the pattern is the grant: the shell expands it against the directory and
+/// the planner hands the program the names it matched, and no others.
+///
+/// ```
+/// use grant_contract::*;
+/// use grant_plan::expansion::{Expander, Expansion};
+/// use grant_plan::{CommandLine, Refusal, ShellHoldings, parse, plan_against};
+///
+/// const REMOVE: Manifest = Manifest {
+///     program_argument: ProgramArgumentDeclaration::Forbidden,
+///     memory_grant: MemoryGrantDeclaration::Forbidden,
+///     file: FileGrantDeclaration::Forbidden,
+///     directory: DirectoryGrantDeclaration::Required { subtree_option: None },
+///     short_options: ShortOptions::new(b""),
+///     output: OutputDeclaration::Bytes,
+///     input: InputDeclaration::Forbidden,
+///     reports: true,
+///     // The remaining fields declare nothing.
+/// #   interruptible: false, clock: false, domain: false, configuration: false, entropy: false,
+/// #   network: false, machine: false, share: false, reboot: false, sync: false, installer: false,
+/// #   catalog: false, indexes: IndexStoreDeclaration::Forbidden, activation_directory: false,
+/// #   console_input: false, startup: StartupContract::Native,
+/// };
+///
+/// let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
+/// let CommandLine::Run(run) = parse(b"rm *.log") else { unreachable!() };
+/// let mut expander = Expander::new(b"*.log");
+/// for name in [&b"a.log"[..], b"b.log", b"keep.txt"] {
+///     expander.offer(name, false);
+/// }
+/// let expanded = Expansion::new(0, expander.finish()?);
+/// let plan = plan_against(&run, REMOVE, &holdings, &expanded)?;
+/// let names = plan.directory.unwrap().names;
+/// assert!(names.iter().map(|(name, _)| name).eq([&b"a.log"[..], b"b.log"]));
+///
+/// // Planned without its expansion, a pattern is refused rather than taken as a name.
+/// assert_eq!(
+///     plan_against(&run, REMOVE, &holdings, &Expansion::none()),
+///     Err(Refusal::Unexpanded),
+/// );
+/// # Ok::<(), Refusal>(())
+/// ```
 pub fn plan_against(
     run: &ParsedInvocation<'_>,
     m: Manifest,
@@ -57,6 +106,24 @@ pub fn plan_against(
 
 /// [`plan_against`], with the operators' answer. The one that does the work; the other two are the
 /// spellings without a pipeline on the line.
+///
+/// # Errors
+///
+/// The first [`Refusal`] the line meets, in this order:
+///
+/// - the quotes, as [`word::read`](crate::word::read) refuses them;
+/// - more tokens than [`MAXIMUM_POSITIONALS`](crate::MAXIMUM_POSITIONALS)
+///   ([`Refusal::Unexpected`]), and then an option the manifest does not declare
+///   ([`Refusal::NoSuchOption`]), for a program that does not hear words;
+/// - each slot the manifest declares, in turn: the integer argument or the words, the file, the
+///   directory and the input operand, each with its own `Required`, `Forbidden` and naming
+///   refusals, and [`Refusal::NoSuchCapability`] when the shell holds nothing to grant from;
+/// - a token no slot takes: [`Refusal::ProgramArgumentForbidden`], [`Refusal::FileForbidden`] or
+///   [`Refusal::Unexpected`];
+/// - the memory grant: [`Refusal::MemoryGrantForbidden`], [`Refusal::MemoryGrantRequired`] or
+///   [`Refusal::MemoryGrantOutOfRange`];
+/// - the streams, as the operators asked for them: [`Refusal::NotAByteStream`],
+///   [`Refusal::NoDiagnosticStream`], [`Refusal::InputRequired`] and [`Refusal::InputForbidden`].
 pub fn plan_against_with_streams(
     run: &ParsedInvocation<'_>,
     m: Manifest,
@@ -91,12 +158,12 @@ pub fn plan_against_with_streams(
     let position = run.positionals();
     let mut next = 0usize;
 
-    // The argument takes the first positional, and it must be an integer: `least_authority_demo eight` is a
-    // missing argument, not a file named "eight", because least_authority_demo's manifest declares no file.
+    // The argument takes the first positional, and it must be an integer: for a program that takes
+    // an integer and no file, `demo eight` is a missing argument, not a file named "eight".
     //
     // A pattern can never land here by accident: every magic byte (`*`, `?`, `[`, `\`) is a
     // non-digit, so `parse_u64` refuses a pattern before the expansion is ever consulted, and
-    // `least_authority_demo *` is "needs an integer argument" rather than a grant of anything.
+    // `demo *` is "needs an integer argument" rather than a grant of anything.
     let program_argument = plan_program_argument(run, &m, position, &mut next)?;
 
     // The file grant takes the next positional. The name is the whole designation; the direction
@@ -383,6 +450,12 @@ fn plan_memory_grant(run: &ParsedInvocation<'_>, m: &Manifest) -> Result<u64, Re
 /// where the shell stands **now**, once, and the result is a value. So this is `designate` with the
 /// pattern case taken out, because [`line::split`] has already refused a pattern here. The grant is
 /// writable: the program is handed a sink, not a file.
+///
+/// # Errors
+///
+/// [`Refusal::NoSuchCapability`] when the shell holds no directory, the refusal of a path
+/// that cannot be walked, and [`Refusal::FileNotNameable`] for a last component that is not a
+/// file name.
 pub fn output_file_grant(
     token: &[u8],
     shell_holdings: &ShellHoldings,
@@ -392,6 +465,10 @@ pub fn output_file_grant(
 
 /// **Resolve an input redirection's name into the grant that backs it.** The same walk as
 /// [`output_file_grant`], and the grant is read-only: the program is handed a source, not a file.
+///
+/// # Errors
+///
+/// The refusals of [`output_file_grant`].
 pub fn input_file_grant(
     token: &[u8],
     shell_holdings: &ShellHoldings,
@@ -451,6 +528,56 @@ fn check_streams(m: Manifest, streams: Streams) -> Result<line::Diagnostics, Ref
 /// A process has one wait point, so a shell feeding a chain cannot also receive from it. The line
 /// runs if a stage declaring [`InputDeclaration::Required::writes_while_reading`] `false` absorbs
 /// the stream first, or if its unredirected tail goes to the terminal sink; a `>` tail comes back here and is refused.
+///
+/// # Errors
+///
+/// [`Refusal::NoReaderStage`] when the shell feeds the head of a chain whose tail comes back to
+/// it and no stage absorbs the stream first.
+///
+/// # Examples
+///
+/// `filter < in.txt > out.txt`, where `filter` writes while it reads, through a shell that
+/// writes `in.txt` into the stage and reads `out.txt` back from it:
+///
+/// ```
+/// use grant_plan::expansion::Expansion;
+/// use grant_plan::line::split;
+/// use grant_plan::{CommandLine, Refusal, ShellHoldings, Streams, check_chain};
+/// use grant_plan::{input_file_grant, output_file_grant, parse, plan_against_with_streams};
+/// # use grant_contract::*;
+/// # const FILTER: Manifest = Manifest {
+/// #     program_argument: ProgramArgumentDeclaration::Forbidden,
+/// #     memory_grant: MemoryGrantDeclaration::Forbidden,
+/// #     file: FileGrantDeclaration::Forbidden,
+/// #     directory: DirectoryGrantDeclaration::Forbidden,
+/// #     short_options: ShortOptions::new(b""),
+/// #     output: OutputDeclaration::Bytes,
+/// #     input: InputDeclaration::Required { writes_while_reading: true },
+/// #     reports: true, interruptible: false, clock: false, domain: false, configuration: false,
+/// #     entropy: false, network: false, machine: false, share: false, reboot: false, sync: false,
+/// #     installer: false, catalog: false, indexes: IndexStoreDeclaration::Forbidden,
+/// #     activation_directory: false, console_input: false, startup: StartupContract::Native,
+/// # };
+///
+/// let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
+/// let line = split(b"filter < in.txt > out.txt")?;
+/// let input = line.input.map(|name| input_file_grant(name, &holdings)).transpose()?;
+/// let output = line.output.map(|name| output_file_grant(name, &holdings)).transpose()?;
+/// let CommandLine::Run(run) = parse(line.stages()[0]) else { unreachable!() };
+/// let streams = Streams {
+///     sink: line.stage_sink(0, output),
+///     source: line.stage_source(0, input),
+///     diagnostics: None,
+/// };
+/// let plan = plan_against_with_streams(&run, FILTER, &holdings, &Expansion::none(), &streams)?;
+/// // The shell would feed the stage and wait on it at once, which one wait point cannot do.
+/// assert_eq!(check_chain(true, &[Some(plan)]), Err(Refusal::NoReaderStage));
+/// // With the output going to the terminal instead, nothing comes back to the shell.
+/// let to_terminal = Streams { sink: line.stage_sink(0, None), ..streams };
+/// let plan = plan_against_with_streams(&run, FILTER, &holdings, &Expansion::none(), &to_terminal)?;
+/// assert_eq!(check_chain(true, &[Some(plan)]), Ok(()));
+/// # Ok::<(), Refusal>(())
+/// ```
 pub fn check_chain(shell_feeds_head: bool, plans: &[Option<Endowment>]) -> Result<(), Refusal> {
     if !shell_feeds_head {
         return Ok(());
@@ -498,7 +625,7 @@ fn designate(
     // The lead resolves exactly as `cd` resolves it ([`ShellHoldings::steps_after_start`]), and
     // [`ShellHoldings::serving_tree`] says which tree serves it. The start and the apply are spelled out
     // rather than through `resolve_steps` because this runs on the shell's planning path on a few
-    // pages of stack, and one frame fewer is the margin `glob_grant_tests` records.
+    // pages of stack, where one frame fewer is a margin a deep pattern grant needs.
     let mut start = navigation::DirectoryPath::root();
     let rest = shell_holdings.steps_after_start(parsed.is_from_root(), lead, &mut start);
     start.apply(rest).map_err(nav_refusal)?;
@@ -524,11 +651,8 @@ fn designate(
 
 /// A navigation refusal, in the vocabulary the prompt prints for a *grant*.
 ///
-/// Every navigation refusal now reads as a fact about the token's shape, which it did not before
-/// 2026-08-18: `navigation::PathRefusal::Absolute` had its own line here because "there is no namespace to
-/// root a path in" was a statement about the model rather than about the token. A leading `/` roots
-/// in the holder's own namespace now (`navigation::Path::is_from_root`), so the case is gone rather than
-/// re-worded.
+/// Every navigation refusal is a fact about the token's shape. A leading `/` roots in the holder's
+/// own namespace (`navigation::Path::is_from_root`), so no path is refused for being absolute.
 pub(crate) fn nav_refusal(_r: navigation::PathRefusal) -> Refusal {
     Refusal::FileNotNameable
 }

@@ -7,7 +7,7 @@ use crate::{Manifest, ParsedInvocation, line, navigation};
 
 /// A parsed command line. The shell dispatches on this; only [`CommandLine::Run`] carries a grant
 /// expression that must be planned against a manifest.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum CommandLine<'a> {
     /// An empty line. Reprompt.
     Empty,
@@ -37,8 +37,8 @@ pub enum CommandLine<'a> {
     /// `scope { commands }`: **run a group of commands, then put back what they changed in this
     /// shell's own state**, a subshell without `fork`: the working directory and the names `bind`
     /// filed, and the variables and options when this shell has them. The tail is the whole
-    /// `{ ... }`, carried unsplit for [`Capabilities`](CommandLine::Capabilities)'s reason, and
-    /// `swish::scope` reads it. It touches no capability, so what a command did to the world
+    /// `{ ... }`, carried unsplit for [`Capabilities`](CommandLine::Capabilities)'s reason, for the
+    /// shell to read. It touches no capability, so what a command did to the world
     /// (a file made, a program run) stays done.
     Scope(&'a [u8]),
     /// `cd [path]`: rebind the shell's position inside the directory capability it already holds.
@@ -84,9 +84,10 @@ pub enum CommandLine<'a> {
     /// capabilities, so a grant happens only when a person types a result at a program.
     Apropos(&'a [u8]),
     /// `vouch <path>`: **the owner vouches for a file's bytes** at the owner's console, so they run
-    /// vouched, recorded under the path's last component. An
-    /// activation request (`spawn_protocol::Activation::Vouch`) on the spawn endpoint, which `jig`'s
-    /// installer endpoint refuses, so a vouch stays the owner's console's, and the tail is classified by [`vouch_operand`](crate::vouch_operand).
+    /// vouched, recorded under the path's last component. The shell sends it as an activation
+    /// request on the endpoint that starts programs, and an installer's endpoint refuses that
+    /// request, so a vouch stays the owner's console's. The tail is classified by
+    /// [`vouch_operand`](crate::vouch_operand).
     /// A builtin because it names no package: the bytes are what is vouched.
     Vouch(&'a [u8]),
     /// `user suspend <name>` and `user resume <name>`: **the owner suspends or resumes an identity**
@@ -128,7 +129,7 @@ pub enum CommandLine<'a> {
 /// `at` carries the `-t` token's bytes exactly as typed, unparsed: this crate classifies which
 /// token is which, it does not know what an RFC (Request for Comments) 3339 instant is. `None` is bare `touch`, which
 /// bumps `name`'s mtime to now with no assertion at all.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct TouchOperands<'a> {
     /// The `-t` operand's text, unparsed. `None` for bare `touch`.
     pub at: Option<&'a [u8]>,
@@ -147,6 +148,8 @@ pub const MAXIMUM_SHORT_OPTIONS: usize = 8;
 /// **It borrows nothing from the command line**: a name a pattern produced comes out of a directory
 /// listing rather than out of the line, so the grant owns it. With [`FileGrant::directory`] a
 /// value, not a pointer at the shell, nothing after planning can change what an endowment means.
+///
+/// On a 64-bit target an `Endowment` is 4,344 bytes, with no heap behind it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Endowment {
     /// **The declared needs this endowment was planned against**: the manifest the caller passed,
@@ -207,7 +210,7 @@ pub struct Endowment {
 /// the operand's leading path, held as a value, so a `cd` after planning cannot change what the
 /// grant means and the child has no working directory to re-resolve against: the working
 /// directory stops at the process boundary.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct FileGrant {
     /// **Which of the shell's trees `directory` is in**: always [`navigation::GrantSide::First`] for a
     /// shell holding one directory, and whichever tree the operand named for a shell holding two.
@@ -236,7 +239,7 @@ pub struct FileGrant {
 /// names are a set because `rm *.txt` designates many, and a directory capability attenuated to
 /// a name set is the one answer that neither exhausts slots nor over-grants. A literal operand
 /// is the set of one.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct DirectoryGrant {
     /// **Which of the shell's trees `directory` is in**, for [`FileGrant::side`]'s reason.
     pub side: navigation::GrantSide,
@@ -324,7 +327,25 @@ pub mod rm_report {
 /// statement about the shell's actual capability table, not a hardcoded era: the same command line is a
 /// refusal in a shell that was granted no directory and a real grant in one that was, and neither
 /// the parser nor the manifest can tell them apart.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+///
+/// On a 64-bit target a `ShellHoldings` is 3,312 bytes, with no heap behind it.
+///
+/// # Examples
+///
+/// ```
+/// use grant_plan::ShellHoldings;
+/// use grant_plan::navigation::PathRefusal;
+///
+/// // A shell granted one directory, standing at its root.
+/// let mut holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
+/// holdings.working_directory = holdings.resolve(b"logs/2026")?;
+/// assert_eq!(holdings.working_directory.depth(), 2);
+/// // `..` is path arithmetic from where the shell stands, and stops at its root.
+/// assert_eq!(holdings.resolve(b"../..")?.depth(), 0);
+/// assert_eq!(holdings.resolve(b"../../.."), Err(PathRefusal::AtYourRoot));
+/// # Ok::<(), PathRefusal>(())
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub struct ShellHoldings {
     /// The shell holds a directory capability it can narrow into a per-file grant.
     pub directory: bool,
@@ -349,7 +370,7 @@ pub struct ShellHoldings {
 /// Plan 9 `bind`, and which capability serves a name is bookkeeping the shell keeps to itself. So
 /// the whole of what this records is the mount point. Where the shell stands is a path in the one
 /// tree ([`ShellHoldings::working_directory`]); which tree that is follows from whether the path runs through here.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct MountedTree {
     mount: navigation::DirectoryPath,
 }
@@ -376,6 +397,10 @@ impl ShellHoldings {
     /// from a bound position when its first component is a bound name. `..` is plain path
     /// arithmetic, so `..` from a mount point is its parent in the first tree, as a Unix mount is,
     /// and `..` at the root refuses as it always has.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`navigation::path`] and of [`ShellHoldings::resolve_steps`].
     pub fn resolve(
         &self,
         token: &[u8],
@@ -385,6 +410,10 @@ impl ShellHoldings {
     }
 
     /// [`ShellHoldings::resolve`] for a token already parsed.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`ShellHoldings::resolve_steps`].
     pub fn resolve_path(
         &self,
         p: &navigation::Path<'_>,
@@ -394,6 +423,10 @@ impl ShellHoldings {
 
     /// [`ShellHoldings::resolve`] for a bare step sequence and where it starts from, which is what a
     /// path's *lead* is (every step but the last).
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`navigation::DirectoryPath::apply`], for the steps after the start.
     pub fn resolve_steps(
         &self,
         from_root: bool,
@@ -411,8 +444,8 @@ impl ShellHoldings {
     ///
     /// **The position is an out-parameter rather than part of the result**, and that is a measured
     /// choice rather than a style: every caller is on a shell's walking or planning path, the shell
-    /// runs a debug build on a few pages of stack, and returning a `DirectoryPath` by value put nearly 2 KiB
-    /// in this frame, which overflowed the globbing witness (`glob_grant_tests`).
+    /// runs a debug build on a few pages of stack, and returning a `DirectoryPath` by value puts nearly
+    /// 2 KiB in this frame, enough to overflow the stack when a pattern grant runs deep.
     pub fn steps_after_start<'s, 'p>(
         &self,
         from_root: bool,
@@ -448,7 +481,9 @@ impl ShellHoldings {
             {
                 let mut inside = navigation::DirectoryPath::root();
                 for l in m.depth()..path.depth() {
-                    inside.descend(path.component(l));
+                    // The components after the mount point are a part of a path that fits, so
+                    // each descent fits too.
+                    let _ = inside.descend(path.component(l));
                 }
                 return (navigation::GrantSide::Second, inside);
             }
@@ -468,7 +503,9 @@ impl ShellHoldings {
             (navigation::GrantSide::Second, Some(sd)) => {
                 let mut path = sd.mount;
                 for l in 0..position.depth() {
-                    path.descend(position.component(l));
+                    // A position in the second tree comes from `serving_tree`, which took it off a
+                    // path through the mount point, so the two together fit as that path did.
+                    let _ = path.descend(position.component(l));
                 }
                 path
             }
@@ -480,6 +517,11 @@ impl ShellHoldings {
     /// ([`navigation::Bindings::add`]'s own doc has the full design), refusing, in addition to everything
     /// the bind table itself refuses, a name that would hide the path to the mount point: a bound
     /// name wins over the literal first component of an absolute path.
+    ///
+    /// # Errors
+    ///
+    /// [`navigation::BindRefusal::ReservedLabel`] for the mount point's own name, and every refusal
+    /// of [`navigation::Bindings::add`].
     pub fn bind(
         &mut self,
         name: &[u8],

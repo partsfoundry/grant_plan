@@ -214,7 +214,7 @@ pub(crate) const WITH_DIRECTORY: ShellHoldings = ShellHoldings {
 pub(crate) fn at(components: &[&[u8]]) -> navigation::DirectoryPath {
     let mut c = navigation::DirectoryPath::root();
     for name in components {
-        assert!(c.descend(name));
+        assert!(c.descend(name).is_ok());
     }
     c
 }

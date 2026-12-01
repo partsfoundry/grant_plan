@@ -13,6 +13,16 @@ sentence beside it.
   with no unreachable arm. The messages are unchanged.
 - Pinned `byte_glob` to its `v0.1.0-pre.1` tag (0df4760).
 - A fuzz target, `grant_plan_line`, runs whole lines through splitting, parsing and planning.
+- `descend` and `ascend` answer `Result<(), PathRefusal>`, naming why a step was refused, where
+  they answered a bare `bool`.
+- A file or directory name refuses `/`, `\`, `:` and the zero byte, the bytes the name check of a
+  path component already refused, so a name the shell accepts is one it can reach again.
+- The table of builtins and the lookup that names them come from one list, in byte order.
+- Every public item that can refuse documents its refusals under `# Errors`, and the main types
+  carry examples that run as tests.
+- Public types with `Eq` derive `Hash`; predicates carry `#[must_use]`.
+- The crate forbids `unsafe` code, uses its README as its crate page, names its documentation and
+  the `no-std::no-alloc` category, and lists the files it packages.
 
 ## BUGS
 
