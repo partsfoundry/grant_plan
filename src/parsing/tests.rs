@@ -20,6 +20,22 @@ fn every_listed_builtin_is_a_builtin() {
     );
 }
 
+/// The list is in byte order, so a shell can complete from it by a binary search.
+#[test]
+fn the_builtins_are_listed_in_byte_order() {
+    assert!(BUILTINS.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(BUILTINS.contains(&&b"vouch"[..]) && BUILTINS.contains(&&b"user"[..]));
+}
+
+/// A line that starts with `--mem` names no program: it answers `Run` with an empty name.
+#[test]
+fn a_line_of_only_a_memory_grant_names_no_program() {
+    let CommandLine::Run(run) = parse(b"--mem 4") else {
+        panic!("--mem is not a builtin");
+    };
+    assert_eq!(run.program, b"");
+}
+
 #[test]
 fn empty_and_blank_lines_are_empty() {
     assert_eq!(parse(b""), CommandLine::Empty);

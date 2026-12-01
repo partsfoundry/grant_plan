@@ -57,6 +57,12 @@ fn split_tokens<'a, 'b>(line: &'a [u8], out: &'b mut [&'a [u8]]) -> (&'b [&'a [u
 /// because `ripgrep` skips the first element and `clap` treats it as the binary's name. Refused,
 /// with the page left not an argv, for [`check_words`]'s reasons, which the planner already asked
 /// of the same line.
+///
+/// # Errors
+///
+/// [`Refusal::UnclosedQuote`] or [`Refusal::PartlyQuoted`] for a word whose quotes do not
+/// make sense, [`Refusal::PatternInArguments`] for an unquoted pattern, and
+/// [`Refusal::ArgumentsTooLong`] when the words do not fit on one page.
 pub fn write_argument_page(
     line: &[u8],
     page: &mut [u8; program_argument_contract::PAGE_BYTES],
@@ -75,6 +81,10 @@ pub fn write_argument_page(
 /// ([`Refusal::PatternInArguments`]), and more than one page ([`Refusal::ArgumentsTooLong`]). There
 /// is no word-count ceiling beyond the page, unlike [`parse_invocation`]'s sixteen tokens, because nothing
 /// here is placed into a slot.
+///
+/// # Errors
+///
+/// The refusals [`write_argument_page`] answers for the same line.
 pub fn check_words(line: &[u8]) -> Result<(), Refusal> {
     let mut used = 0usize;
     for_each_word(line, &mut |w| {
@@ -91,6 +101,12 @@ pub fn check_words(line: &[u8]) -> Result<(), Refusal> {
 /// [`check_words`] share, so the check and the page cannot disagree about what a word is, and the
 /// shell's designation walks it too, so it designates from the same words the
 /// program hears.
+///
+/// # Errors
+///
+/// [`Refusal::UnclosedQuote`] or [`Refusal::PartlyQuoted`] for a word whose quotes do not
+/// make sense, [`Refusal::PatternInArguments`] for an unquoted pattern, and any refusal `f`
+/// answers, which ends the walk there.
 pub fn for_each_word(
     line: &[u8],
     f: &mut dyn FnMut(&[u8]) -> Result<(), Refusal>,
@@ -111,13 +127,76 @@ pub fn for_each_word(
         f(w.text)?;
     }
 }
-/// **Every word [`parse`] answers as a builtin**, for the shell's Tab completion. A builtin added to
-/// `parse` and not here still works; it only is not offered on Tab. The test beside `parse` holds
-/// the other direction: everything listed here is a builtin.
-pub const BUILTINS: &[&[u8]] = &[
-    b"apropos", b"bg", b"bind", b"caps", b"cd", b"echo", b"fg", b"help", b"jobs", b"kill", b"ls",
-    b"mkdir", b"pwd", b"scope", b"time", b"touch", b"wait", b"xargs",
-];
+/// One table of the builtins: each word, and the [`CommandLine`] it answers given the rest of the
+/// line. It writes both [`BUILTINS`] and the lookup [`parse`] makes, so a builtin cannot answer in
+/// `parse` and be missing from the list, or the reverse.
+macro_rules! builtin_table {
+    ($($word:literal => |$rest:ident| $answer:expr,)*) => {
+        /// **Every word [`parse`] answers as a builtin**, in byte order, for the shell's Tab
+        /// completion. `parse` reads the same table, so a builtin is on this list exactly when a
+        /// line starting with it is not a program invocation.
+        pub const BUILTINS: &[&[u8]] = &[$($word),*];
+
+        /// The command a builtin's first word and the rest of its line make, or `None` when the
+        /// word is not a builtin.
+        fn builtin<'a>(first: &[u8], rest: &'a [u8]) -> Option<CommandLine<'a>> {
+            match first {
+                $($word => {
+                    let $rest = rest;
+                    Some($answer)
+                })*
+                _ => None,
+            }
+        }
+    };
+}
+
+builtin_table! {
+    b"apropos" => |rest| CommandLine::Apropos(rest.trim_ascii()),
+    b"bg" => |rest| CommandLine::Background(rest.trim_ascii()),
+    // One word for the target, and the trimmed rest for the name, untokenized.
+    b"bind" => |rest| {
+        let (target, name) = split_first_word(rest.trim_ascii());
+        CommandLine::Bind(target, name.trim_ascii())
+    },
+    b"caps" => |rest| CommandLine::Capabilities(rest),
+    // A path operand is one designation however many slashes it has, so `trim` is all the
+    // classification it needs.
+    b"cd" => |rest| CommandLine::Cd(rest.trim_ascii()),
+    b"echo" => |rest| CommandLine::Echo(rest),
+    b"fg" => |rest| CommandLine::Foreground(rest.trim_ascii()),
+    b"help" => |_rest| CommandLine::Help,
+    b"jobs" => |_rest| CommandLine::Jobs,
+    b"kill" => |rest| CommandLine::Kill(rest.trim_ascii()),
+    b"ls" => |rest| CommandLine::Ls(rest.trim_ascii()),
+    b"mkdir" => |rest| CommandLine::Mkdir(rest.trim_ascii()),
+    b"pwd" => |_rest| CommandLine::Pwd,
+    b"scope" => |rest| CommandLine::Scope(rest),
+    b"time" => |rest| CommandLine::Time(rest),
+    // One path, or with `-t` two words: the instant's text, unparsed, and then the name.
+    b"touch" => |rest| touch_operands(rest.trim_ascii()),
+    b"user" => |rest| CommandLine::User(rest.trim_ascii()),
+    b"vouch" => |rest| CommandLine::Vouch(rest.trim_ascii()),
+    b"wait" => |rest| CommandLine::Wait(rest.trim_ascii()),
+    b"xargs" => |rest| CommandLine::Xargs(rest),
+}
+
+/// `touch`'s operands: one path, or after `-t` the instant's text and then the name.
+fn touch_operands(rest: &[u8]) -> CommandLine<'_> {
+    match rest.strip_prefix(b"-t") {
+        Some(after_flag) if after_flag.is_empty() || after_flag[0].is_ascii_whitespace() => {
+            let (at, name) = split_first_word(after_flag.trim_ascii());
+            CommandLine::Touch(TouchOperands {
+                at: Some(at),
+                name: name.trim_ascii(),
+            })
+        }
+        _ => CommandLine::Touch(TouchOperands {
+            at: None,
+            name: rest,
+        }),
+    }
+}
 
 /// Parse a whole command line into a [`CommandLine`]. Pure and allocation-free.
 ///
@@ -126,6 +205,10 @@ pub const BUILTINS: &[&[u8]] = &[
 /// unsplit, since their operand is a command line; everything else works on tokens. Builtins win
 /// over programs, so the shell's program table must never learn a name
 /// that is also a builtin.
+///
+/// A line that starts with `--mem`, such as `--mem 4`, answers [`CommandLine::Run`] with an empty
+/// program name, since the line names no program. The caller resolves a program's name to its
+/// manifest, and the empty name is one no program has.
 pub fn parse(line: &[u8]) -> CommandLine<'_> {
     let trimmed = line.trim_ascii();
     if trimmed.is_empty() {
@@ -134,67 +217,19 @@ pub fn parse(line: &[u8]) -> CommandLine<'_> {
     let (first, rest) = split_first_word(trimmed);
     // A quoted builtin name still names the builtin. A first word whose quotes do not make sense
     // falls through to `parse_invocation`, the one place a quoting refusal is raised.
-    let first = match word::read(first) {
-        Ok(w) => w.text,
-        Err(_) => return CommandLine::Run(parse_invocation(trimmed)),
+    let Ok(first) = word::read(first) else {
+        return CommandLine::Run(parse_invocation(trimmed));
     };
-    match first {
-        b"help" => CommandLine::Help,
-        b"echo" => CommandLine::Echo(rest),
-        b"caps" => CommandLine::Capabilities(rest),
-        b"time" => CommandLine::Time(rest),
-        b"xargs" => CommandLine::Xargs(rest),
-        b"scope" => CommandLine::Scope(rest),
-        // A path operand is one designation however many slashes it has, so `trim` is all the
-        // classification it needs.
-        b"cd" => CommandLine::Cd(rest.trim_ascii()),
-        b"pwd" => CommandLine::Pwd,
-        b"ls" => CommandLine::Ls(rest.trim_ascii()),
-        b"mkdir" => CommandLine::Mkdir(rest.trim_ascii()),
-        // One path, or with `-t` two words: the instant's text, unparsed, and then the name.
-        b"touch" => {
-            let rest = rest.trim_ascii();
-            match rest.strip_prefix(b"-t") {
-                Some(after_flag)
-                    if after_flag.is_empty() || after_flag[0].is_ascii_whitespace() =>
-                {
-                    let (at, name) = split_first_word(after_flag.trim_ascii());
-                    CommandLine::Touch(TouchOperands {
-                        at: Some(at),
-                        name: name.trim_ascii(),
-                    })
-                }
-                _ => CommandLine::Touch(TouchOperands {
-                    at: None,
-                    name: rest,
-                }),
-            }
-        }
-        // One word for the target, and the trimmed rest for the name, untokenized.
-        b"bind" => {
-            let rest = rest.trim_ascii();
-            let (target, name) = split_first_word(rest);
-            CommandLine::Bind(target, name.trim_ascii())
-        }
-        b"apropos" => CommandLine::Apropos(rest.trim_ascii()),
-        b"vouch" => CommandLine::Vouch(rest.trim_ascii()),
-        b"user" => CommandLine::User(rest.trim_ascii()),
-        b"jobs" => CommandLine::Jobs,
-        b"wait" => CommandLine::Wait(rest.trim_ascii()),
-        b"kill" => CommandLine::Kill(rest.trim_ascii()),
-        b"fg" => CommandLine::Foreground(rest.trim_ascii()),
-        b"bg" => CommandLine::Background(rest.trim_ascii()),
-        // `rm` is deliberately not a builtin: a builtin runs with the shell's whole endowment, and
-        // a destructive loop takes an attenuated grant instead. Whether a program exists is
-        // `plan`'s question, not the parser's.
-        _ => CommandLine::Run(parse_invocation(trimmed)),
-    }
+    // `rm` is deliberately not a builtin: a builtin runs with the shell's whole endowment, and a
+    // destructive loop takes an attenuated grant instead. Whether a program exists is the
+    // planner's question, not the parser's.
+    builtin(first.text, rest).unwrap_or_else(|| CommandLine::Run(parse_invocation(trimmed)))
 }
 
 /// **An operand that names no job**: what [`job_operand`] and [`kill_operands`] answer for a tail
 /// that is not `%N` or `N` counted from one, or, for `kill`, that names no job at all. It carries no
 /// detail, as each builtin says in its own words which form it takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NoJobNamed;
 
 /// **Which job an operand names**: `%N` or a bare `N`, counted from one. `Ok(None)`
@@ -209,6 +244,10 @@ pub struct NoJobNamed;
 /// assert_eq!(job_operand(b"%0"), Err(NoJobNamed));
 /// assert_eq!(job_operand(b"%1 %2"), Err(NoJobNamed));
 /// ```
+///
+/// # Errors
+///
+/// [`NoJobNamed`] for an operand that is not `%N` or `N` with `N` from 1 to 99.
 pub fn job_operand(tail: &[u8]) -> Result<Option<usize>, NoJobNamed> {
     let t = tail.trim_ascii();
     if t.is_empty() {
@@ -236,6 +275,10 @@ pub fn job_operand(tail: &[u8]) -> Result<Option<usize>, NoJobNamed> {
 /// assert_eq!(kill_operands(b""), Err(NoJobNamed));
 /// assert_eq!(kill_operands(b"-15 %1"), Err(NoJobNamed));
 /// ```
+///
+/// # Errors
+///
+/// [`NoJobNamed`] when no job follows the optional `-9`, or the operand names none.
 pub fn kill_operands(tail: &[u8]) -> Result<(bool, usize), NoJobNamed> {
     let t = tail.trim_ascii();
     let (force, job) = match t.strip_prefix(b"-9") {
@@ -249,7 +292,7 @@ pub fn kill_operands(tail: &[u8]) -> Result<(bool, usize), NoJobNamed> {
 }
 
 /// **What `user` was asked to do.**
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum UserVerb<'a> {
     /// `user suspend <name>`: list the identity as suspended.
     Suspend(&'a [u8]),
@@ -414,7 +457,7 @@ pub const MAXIMUM_POSITIONALS: usize = 4;
 /// only the program's [`Manifest`](crate::Manifest) can answer, and a line needs no `file:` prefix
 /// because the manifest already answers it. Keeping them in order and letting [`plan_against`](crate::plan_against)
 /// place them is what makes that true in the code rather than only in the prose.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct ParsedInvocation<'a> {
     /// The program name as typed (may not resolve).
     pub program: &'a [u8],
@@ -422,8 +465,8 @@ pub struct ParsedInvocation<'a> {
     /// ([`ProgramArgumentDeclaration::Words`]). Everything else here is a classification of it, and a
     /// classification is exactly what such a program must not get.
     line: &'a [u8],
-    /// `--mem N`, if given. Recognized before or after the program name, because with the `run`
-    /// verb gone the line reads `memory_grant_depleter --mem 16` the way every other command line does.
+    /// `--mem N`, if given. Recognized before or after the program name, so `fill --mem 16` and
+    /// `--mem 16 fill` grant the same.
     pub memory_grant: Option<u64>,
     /// The positional tokens after the program name, in order, filled prefix in `positional_tokens[..positional_count]`.
     positional_tokens: [&'a [u8]; MAXIMUM_POSITIONALS],
@@ -476,6 +519,7 @@ impl<'a> ParsedInvocation<'a> {
     /// one name where `rm *.txt` hands over a set.
     ///
     /// `false` for an index past the end, because a word that is not there was not quoted.
+    #[must_use]
     pub fn is_quoted(&self, i: usize) -> bool {
         i < self.positional_count && self.quoted_positionals[i]
     }

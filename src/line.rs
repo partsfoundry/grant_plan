@@ -30,7 +30,7 @@ pub const MAXIMUM_STAGES: usize = 4;
 /// option: this crate is `no_std` with no `alloc`, so it stays host-testable. The size is paid where
 /// it lands, and a size test in this crate pins it.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum Sink {
     /// The shell's own result endpoint: what a program is given when nothing on the line redirects
     /// it. Not "the terminal": the shell reads the bytes and decides what to do with them, which is
@@ -53,7 +53,7 @@ pub enum Sink {
 /// construction, so both spellings hand the program the identical capability and differ only in
 /// where the shell's first write lands. That is why this rides beside [`Sink::File`] rather than
 /// inside [`crate::FileGrant`]: the grant is the authority, and this is not part of it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum Mode {
     /// `>`: empty the file before the command runs. Emptying it *before* is what makes
     /// `ls > out.txt` report one more name than the `ls` before it did, which is Unix's order and
@@ -78,7 +78,7 @@ pub enum Mode {
 /// option: this crate is `no_std` with no `alloc`, so it stays host-testable. The size is paid where
 /// it lands, and a size test in this crate pins it.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum Diagnostics {
     /// This program's manifest declares no second output. Nothing is minted and nothing is
     /// delegated, and a `2>` aimed here is [`crate::Refusal::NoDiagnosticStream`].
@@ -101,7 +101,7 @@ pub enum Diagnostics {
 /// option: this crate is `no_std` with no `alloc`, so it stays host-testable. The size is paid where
 /// it lands, and a size test in this crate pins it.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum Source {
     /// No input slot at all. A program declaring [`InputDeclaration::Forbidden`](crate::InputDeclaration) always
     /// has this, and it is the reason such a program can never block waiting for bytes nobody is
@@ -119,7 +119,7 @@ pub enum Source {
 /// The stages are **slices of the line**, so this borrows and allocates nothing. Each is parsed
 /// with [`crate::parse`], which is the same function that read a whole line before this module
 /// existed.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Line<'a> {
     stages: [&'a [u8]; MAXIMUM_STAGES],
     nstages: usize,
@@ -155,6 +155,7 @@ impl<'a> Line<'a> {
     /// Whether the line is a single stage with nothing on either end, which is every line that
     /// could be typed before this module existed. The shell's old path is kept for exactly these,
     /// so nothing that worked before pays for the operators.
+    #[must_use]
     pub fn is_plain(&self) -> bool {
         self.nstages == 1
             && self.input.is_none()
@@ -221,7 +222,7 @@ fn is_operator(b: u8) -> bool {
 /// single byte.
 ///
 /// `word_start` is where the current word began, and the digit only counts as an operator at a word
-/// boundary: `date 2> err` is a redirection, `least_authority_demo 2 > out` is the integer `2` followed by a `>`,
+/// boundary: `date 2> err` is a redirection, `demo 2 > out` is the integer `2` followed by a `>`,
 /// and `wc2>f` writes to a file from a program called `wc2`. Every shell draws the line in the same
 /// place, and drawing it anywhere else would make a program's own argument disappear.
 fn is_diagnostic_operator(line: &[u8], i: usize, word_start: usize) -> bool {
@@ -234,6 +235,15 @@ fn is_diagnostic_operator(line: &[u8], i: usize, word_start: usize) -> bool {
 ///
 /// Pure and allocation-free: every slice it returns points into `line`. The module doc names the
 /// refusals and the note that says why.
+///
+/// # Errors
+///
+/// - [`Refusal::UnclosedQuote`] for a quote the line never closes.
+/// - [`Refusal::TooManyStages`] for more stages than [`MAXIMUM_STAGES`].
+/// - [`Refusal::EmptyStage`] for a pipe with no command on one side.
+/// - [`Refusal::NoRedirectTarget`], [`Refusal::RedirectRepeated`],
+///   [`Refusal::RedirectMidPipeline`], [`Refusal::WordAfterRedirect`] and
+///   [`Refusal::PatternInRedirect`] for a redirection the line cannot carry.
 ///
 /// # Examples
 ///

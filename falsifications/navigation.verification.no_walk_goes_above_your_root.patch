@@ -7,12 +7,14 @@ Expected to fail: the harness's `assert_eq!(result, Err(PathRefusal::AtYourRoot)
 diff --git a/src/navigation.rs b/src/navigation.rs
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
-@@ -353,7 +353,7 @@
+@@ -375,7 +375,9 @@
+         let mut next = *self;
+         for step in steps {
              match step {
-                 Step::Up => {
-                     if !next.ascend() {
--                        return Err(PathRefusal::AtYourRoot);
-+                        continue;
-                     }
-                 }
-                 Step::Down(name) => {
+-                Step::Up => next.ascend()?,
++                Step::Up => {
++                    let _ = next.ascend();
++                }
+                 Step::Down(name) => next.descend(name)?,
+             }
+         }

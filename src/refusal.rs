@@ -4,7 +4,7 @@
 
 /// Why an invocation was refused, decided at the prompt before any spawn. Each variant maps to one
 /// legible line; [`Refusal::message`] is the fixed half, host-tested so the wording cannot drift.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Refusal {
     /// The named program does not exist. Also where a mistyped builtin lands, since with the `run`
     /// verb gone the first word is either a builtin or a program name.
@@ -17,8 +17,8 @@ pub enum Refusal {
     /// The program takes no file, but a token was left over that nothing else could be. The same
     /// inversion applies here: a name the program has no use for is authority the user
     /// did not mean to move, so it is refused rather than granted-and-ignored:
-    /// `least_authority_demo 5 extra` stops here because its manifest says
-    /// `FileGrantDeclaration::Forbidden`.
+    /// a program that takes one integer, run as `demo 5 extra`, stops here because its manifest
+    /// says `FileGrantDeclaration::Forbidden`.
     FileForbidden,
     /// The program is endowed a file and the command named none. Naming it on the line is the only
     /// way it can get one, so this is caught at the prompt rather than as an empty slot at runtime.
@@ -110,8 +110,9 @@ pub enum Refusal {
     /// the line writes to depend on what is in the directory.
     PatternInRedirect,
     /// **This program's output is not a byte stream**, so there is nothing for `>` or `|` to
-    /// substitute. See [`OutputDeclaration`](crate::OutputDeclaration): `least_authority_demo 9` answers with a number in a register, and a file
-    /// sink handed that word would write nothing legible into the file.
+    /// substitute. See [`OutputDeclaration`](crate::OutputDeclaration): a program that
+    /// declares `OutputDeclaration::Words` answers with a number in a register, and a file sink
+    /// handed that word would write nothing legible into the file.
     NotAByteStream,
     /// **This program declares no second output stream**, and the line put a `2>` on it. The
     /// truthful refusal: `2>` binds to something the manifest offers,
@@ -201,7 +202,7 @@ pub enum Refusal {
 
 /// The kind of capability a command designated but the shell cannot back. There is one kind; the
 /// enum exists so device and endpoint grants slot in without changing the refusal's shape.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum CapabilityKind {
     /// A file or directory, designated by naming it.
     File,

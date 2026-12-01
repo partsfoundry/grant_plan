@@ -52,25 +52,32 @@ const COUNT: Manifest = Manifest {
     startup: StartupContract::Native,
 };
 
-// A shell that holds one directory to grant from, standing at its root.
-let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
+fn main() -> Result<(), Refusal> {
+    // A shell that holds one directory to grant from, standing at its root.
+    let holdings = ShellHoldings { directory: true, ..ShellHoldings::default() };
 
-let CommandLine::Run(run) = parse(b"count -v notes.txt") else { unreachable!() };
-let plan = plan_against(&run, COUNT, &holdings, &Expansion::none()).unwrap();
-let file = plan.file.unwrap();
-assert_eq!(file.name.as_bytes(), b"notes.txt");
-assert!(!file.writable);
-assert_ne!(plan.short_options, 0);
+    let CommandLine::Run(run) = parse(b"count -v notes.txt") else { unreachable!() };
+    let plan = plan_against(&run, COUNT, &holdings, &Expansion::none())?;
+    let file = plan.file.ok_or(Refusal::FileRequired)?;
+    assert_eq!(file.name.as_bytes(), b"notes.txt");
+    assert!(!file.writable);
+    assert_ne!(plan.short_options, 0);
 
-// An option the manifest does not declare is refused, not passed along unread.
-let CommandLine::Run(run) = parse(b"count -x notes.txt") else { unreachable!() };
-assert_eq!(
-    plan_against(&run, COUNT, &holdings, &Expansion::none()),
-    Err(Refusal::NoSuchOption),
-);
+    // An option the manifest does not declare is refused, not passed along unread.
+    let CommandLine::Run(run) = parse(b"count -x notes.txt") else { unreachable!() };
+    assert_eq!(
+        plan_against(&run, COUNT, &holdings, &Expansion::none()),
+        Err(Refusal::NoSuchOption),
+    );
+    Ok(())
+}
 ```
 
 `cargo run --example plan_a_line` plans a whole line, with its pipes and redirections.
+
+The planning values are plain data with no heap behind them. On a 64-bit target an `Endowment` is
+4,344 bytes and a `ShellHoldings` 3,312.
+A caller with a small stack passes them by reference.
 
 ## What is proven
 
@@ -99,6 +106,14 @@ The proofs need Kani 0.68.0, which `rustup` does not install: run
 `cargo install --locked kani-verifier --version 0.68.0`, then `cargo kani setup`, which downloads
 a model checker. After that, `cargo kani` runs all 9 harnesses, and `cargo kani --harness <name>`
 runs one. A test fails when that count and the source differ.
+
+## Dependencies
+
+The planner reads a line against `grant_contract`'s `Manifest`, and
+`write_argument_page` writes the page `program_argument_contract` lays out. This crate re-exports
+neither, so a caller that writes a manifest, as the example does, depends on `grant_contract` too,
+at the version this crate's `Cargo.toml` names. A breaking release of either is a breaking release
+of this crate, so this crate publishes after both, against versions that crates.io holds.
 
 ## Building and testing
 

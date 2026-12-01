@@ -22,7 +22,7 @@ pub const SINGLE: u8 = b'\'';
 pub const DOUBLE: u8 = b'"';
 
 /// Which quote a [`Cursor`] is inside.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum Quote {
     /// Not inside a quoted span. An operator here is an operator.
     #[default]
@@ -54,7 +54,7 @@ pub enum Quote {
 /// assert!(!redirects);
 /// assert!(!c.is_open(), "the quote was closed");
 /// ```
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Cursor {
     quote: Quote,
 }
@@ -93,6 +93,7 @@ impl Cursor {
     ///
     /// A whitespace byte never changes this state, so a scanner skipping whitespace can consult
     /// this instead of stepping, which is what [`crate::tokenize`] does.
+    #[must_use]
     pub fn is_open(&self) -> bool {
         self.quote != Quote::Bare
     }
@@ -102,7 +103,7 @@ impl Cursor {
 ///
 /// The flag is not decoration. It is what stops `rm "*.txt"` from being expanded, and it is
 /// therefore part of what the line designates rather than part of how it was spelled.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Word<'a> {
     /// The bytes the token designates: the span between the quotes, or the whole token when it had
     /// none. Always a slice of the line.
@@ -127,6 +128,11 @@ impl<'a> Word<'a> {
 /// The token is what a quote-aware tokenizer produced, so any quotes are on the ends. A token with
 /// no quote byte is the word; a matching pair on the ends with no copy of itself inside wraps the
 /// word; anything else is refused, because the line means exactly what it says or it does not run.
+///
+/// # Errors
+///
+/// [`Refusal::UnclosedQuote`] for an opening quote with no partner, and
+/// [`Refusal::PartlyQuoted`] for quotes that wrap only part of the token.
 ///
 /// # Examples
 ///
@@ -177,6 +183,7 @@ pub fn read(token: &[u8]) -> Result<Word<'_>, Refusal> {
 /// The returned index is one past the token. An unterminated quote runs to the end of the line and
 /// is [`Refusal::UnclosedQuote`] when [`read`] looks at it, so this function does not have to
 /// decide anything.
+#[must_use]
 pub fn token_end(line: &[u8], i: usize, stop: &dyn Fn(u8) -> bool) -> usize {
     let mut c = Cursor::new();
     let mut j = i;

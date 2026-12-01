@@ -7,9 +7,22 @@ description = "Plans a capability shell's command line: parses a line and places
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/partsfoundry/grant_plan"
 readme = "README.md"
+documentation = "https://docs.rs/grant_plan"
 keywords = ["no-std", "capability", "shell", "parser"]
-categories = ["no-std", "command-line-interface", "parser-implementations"]
+categories = ["no-std", "no-std::no-alloc", "command-line-interface", "parser-implementations"]
 publish = false     # stays false until the release that publishes this crate
+# What the package carries: the crate, its examples and tests, and the falsification patches the
+# proofs replay. The repository's workflows and hooks stay out.
+include = [
+    "src/",
+    "examples/",
+    "tests/",
+    "falsifications/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+]
 
 # The grant-expression logic of a capability shell: naming a resource on the command line is what
 # grants it. It parses a line of bytes and plans each program invocation against that program's
